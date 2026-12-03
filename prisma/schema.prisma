@@ -46,14 +46,14 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  firstName   String?
-  lastName    String?
-  dateOfBirth String?
-  address     String?
-  city        String?
-  state       String?
-  countryCode String?
-  avatarUrl   String?
+  firstName           String?
+  lastName            String?
+  dateOfBirth         String?
+  address             String?
+  city                String?
+  state               String?
+  countryCode         String?
+  avatarUrl           String?
   buyerOnboardingStep Int?
 
   email        String? @unique
@@ -61,7 +61,7 @@ model User {
 
   phone String? @unique
 
-  productComment ProductComment[]
+  productComment      ProductComment[]
   productCommentLikes ProductCommentLike[]
 
   authProvider AuthProvider?
@@ -148,17 +148,17 @@ model Wallet {
 }
 
 model WalletPinChallenge {
-  id          String   @id @default(uuid())
+  id          String    @id @default(uuid())
   userId      String
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel     String
   destination String
   codeHash    String?
   providerId  String?
-  attempts    Int      @default(0)
+  attempts    Int       @default(0)
   expiresAt   DateTime
   consumedAt  DateTime?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
 
   @@index([userId, createdAt])
 }
@@ -285,34 +285,37 @@ model VendorProfile {
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  storeName          String
-  category           String
-  subCategory        String
-  state              String
-  city               String
-  lga                String
-  address            String
-  landmark           String?
-  description        String
-  about              String?
-  storefrontDetails  Json               @default("{}")
-  socialLinks        Json               @default("[]")
-  representativeName String?
-  representativeRole String?
-  representativeBio  String?
+  storeName              String
+  category               String
+  subCategory            String
+  state                  String
+  city                   String
+  lga                    String
+  address                String
+  landmark               String?
+  description            String
+  about                  String?
+  storefrontDetails      Json    @default("{}")
+  socialLinks            Json    @default("[]")
+  representativeName     String?
+  representativeRole     String?
+  representativeBio      String?
   representativePhotoUrl String?
-  logoUrl            String?
-  bannerUrl          String?
-  cacUrl             String?
-  bankName           String?
-  bankCode           String?
-  bankAccountNumber  String?
-  bankAccountName    String?
-  sellerType         String?
-  termsAcceptedAt    DateTime?
-  submittedAt        DateTime?
-  reviewStatus       VendorReviewStatus @default(DRAFT)
-  setupCompleted     Boolean            @default(false)
+  logoUrl                String?
+  bannerUrl              String?
+  cacUrl                 String?
+  bankName               String?
+  bankCode               String?
+  bankAccountNumber      String?
+  bankAccountName        String?
+  //paystack subaccount feature
+  paystackSubaccountCode String? @unique
+
+  sellerType      String?
+  termsAcceptedAt DateTime?
+  submittedAt     DateTime?
+  reviewStatus    VendorReviewStatus @default(DRAFT)
+  setupCompleted  Boolean            @default(false)
 
   featuredProductId String?
 
@@ -563,8 +566,9 @@ model CommerceOrder {
   completedAt DateTime?
 
   //Payment
-  paymentReference String? @unique
-  paymentStatus    String  @default("pending")
+  paymentReference         String? @unique
+  paystackAuthorizationUrl String?
+  paymentStatus            String  @default("pending")
 
   //make user id optional for guest purchase
   userId String?
@@ -915,44 +919,45 @@ model GoodsInvoice {
 }
 
 model InvoiceDelivery {
-  id            String       @id @default(uuid())
-  invoiceId     String
-  invoice       GoodsInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  channel       String
-  destination   String
-  status        String       @default("PENDING")
-  attemptedAt   DateTime?
-  sentAt        DateTime?
+  id          String       @id @default(uuid())
+  invoiceId   String
+  invoice     GoodsInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  channel     String
+  destination String
+  status      String       @default("PENDING")
+  attemptedAt DateTime?
+  sentAt      DateTime?
 
   @@unique([invoiceId, channel])
 }
 
 model InvoiceTransferReport {
-  evidence InvoiceTransferEvidence[]
-  id         String       @id @default(uuid())
-  invoiceId  String
-  invoice    GoodsInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
-  requestId  String
-  reference  String
-  remitterName String?
+  evidence       InvoiceTransferEvidence[]
+  id             String                    @id @default(uuid())
+  invoiceId      String
+  invoice        GoodsInvoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  requestId      String
+  reference      String
+  remitterName   String?
   transferAmount Float?
-  note       String?
-  status     String       @default("PENDING")
-  createdAt  DateTime     @default(now())
-  reviewedAt DateTime?
-  reviewNote String?
+  note           String?
+  status         String                    @default("PENDING")
+  createdAt      DateTime                  @default(now())
+  reviewedAt     DateTime?
+  reviewNote     String?
 
   @@unique([invoiceId, requestId])
   @@index([invoiceId, status])
 }
 
 model InvoiceTransferEvidence {
-  id String @id @default(uuid())
+  id       String                @id @default(uuid())
   reportId String
-  report InvoiceTransferReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
-  name String
-  mime String
-  content Bytes
+  report   InvoiceTransferReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  name     String
+  mime     String
+  content  Bytes
+
   @@index([reportId])
 }
 
@@ -968,11 +973,11 @@ model ProductComment {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  content String
+  content  String
   parentId String?
-  parent ProductComment? @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
-  replies ProductComment[] @relation("CommentReplies")
-  likes ProductCommentLike[]
+  parent   ProductComment?      @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies  ProductComment[]     @relation("CommentReplies")
+  likes    ProductCommentLike[]
 
   @@index([parentId, createdAt])
   @@index([productId, createdAt])
@@ -993,10 +998,11 @@ model ProductReviewVote {
 
 model ProductCommentLike {
   commentId String
-  userId String
-  createdAt DateTime @default(now())
-  comment ProductComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  createdAt DateTime       @default(now())
+  comment   ProductComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@id([commentId, userId])
   @@index([userId])
 }

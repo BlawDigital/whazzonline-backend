@@ -36,7 +36,7 @@ export class CommerceService {
     private readonly invoices: GoodsInvoicesService = new GoodsInvoicesService(
       prisma,
     ),
-  ) {}
+  ) { }
 
   private mapItem(item: {
     id: string;
@@ -108,8 +108,8 @@ export class CommerceService {
       buyerConfirmedAt: buyerReceiptDate(order.fulfillments ?? []),
       reviewableVendorIds: order.fulfillments?.length
         ? order.fulfillments
-            .filter((row) => normalizeOrderStatus(row.status) !== 'rejected')
-            .map((row) => row.vendorId)
+          .filter((row) => normalizeOrderStatus(row.status) !== 'rejected')
+          .map((row) => row.vendorId)
         : [...new Set(order.items.map((item) => item.vendorId))],
       createdAt: order.createdAt.toISOString(),
       deliveryAddress: order.deliveryAddress,
@@ -239,9 +239,9 @@ export class CommerceService {
     };
     const item = existing
       ? await this.prisma.commerceCartItem.update({
-          where: { id: existing.id },
-          data,
-        })
+        where: { id: existing.id },
+        data,
+      })
       : await this.prisma.commerceCartItem.create({ data });
     return this.mapItem(item);
   }
@@ -268,6 +268,12 @@ export class CommerceService {
     });
     if (!result.count) throw new NotFoundException('Cart item not found.');
     return { id };
+  }
+  async verifyMarketplacePayment(userId: string, reference: string) {
+    return this.invoices.verifyMarketplacePayment(reference, { userId });
+  }
+  async verifyGuestMarketplacePayment(reference: string, guestToken: string,) {
+    return this.invoices.verifyMarketplacePayment(reference, { guestToken, });
   }
 
   async checkout(userId: string, dto: CheckoutDto) {
@@ -313,24 +319,24 @@ export class CommerceService {
 
     const selectedItems = requestedItems.length
       ? requestedItems.map((requested) => {
-          const cartItem = cartById.get(requested.cartItemId);
+        const cartItem = cartById.get(requested.cartItemId);
 
-          if (!cartItem) {
-            throw new BadRequestException(
-              'A selected cart item is no longer available.',
-            );
-          }
+        if (!cartItem) {
+          throw new BadRequestException(
+            'A selected cart item is no longer available.',
+          );
+        }
 
-          if (!Number.isInteger(requested.quantity) || requested.quantity < 1) {
-            throw new BadRequestException('Invalid item quantity.');
-          }
+        if (!Number.isInteger(requested.quantity) || requested.quantity < 1) {
+          throw new BadRequestException('Invalid item quantity.');
+        }
 
-          return { cartItem, quantity: requested.quantity };
-        })
+        return { cartItem, quantity: requested.quantity };
+      })
       : cartItems.map((cartItem) => ({
-          cartItem,
-          quantity: cartItem.quantity,
-        }));
+        cartItem,
+        quantity: cartItem.quantity,
+      }));
 
     const orderItems = selectedItems.map(({ cartItem, quantity }) => {
       const product = cartItem.product;

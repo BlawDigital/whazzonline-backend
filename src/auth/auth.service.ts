@@ -20,7 +20,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly otpService: OtpService,
     private readonly jwtService: JwtService,
-  ) {}
+  ) { }
 
   private generateToken(user: {
     id: string;
@@ -109,30 +109,60 @@ export class AuthService {
 
   async confirmEmailChange(userId: string, email: string, code: string) {
     const normalizedEmail = email.trim().toLowerCase();
+
     const existing = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
     });
+
     if (existing && existing.id !== userId) {
-      throw new ConflictException('An account with this email already exists.');
+      throw new ConflictException(
+        'An account with this email already exists.',
+      );
     }
+
     const otpId = await this.otpService.verifyEmailOtp(
       normalizedEmail,
       code,
       'EMAIL_CHANGE',
       userId,
     );
-    const user = await this.prisma.user.update({
-      where: { id: userId },
-      data: { email: normalizedEmail },
-      include: {
-        vendorProfile: { select: { setupCompleted: true, storeName: true } },
-      },
+
+    return this.prisma.$transaction(async (tx) => {
+      const consumed = await tx.emailOtp.updateMany({
+        where: {
+          id: otpId,
+          email: normalizedEmail,
+          userId,
+          purpose: 'EMAIL_CHANGE',
+          verified: true,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          attempts: { lt: 5 },
+        },
+        data: {
+          consumedAt: new Date(),
+        },
+      });
+
+      if (consumed.count !== 1) {
+        throw new BadRequestException(
+          'This verification code has expired or has already been used.',
+        );
+      }
+      const updatedUser = await tx.user.update({
+        where: { id: userId },
+        data: { email: normalizedEmail },
+        include: {
+          vendorProfile: {
+            select: {
+              setupCompleted: true,
+              storeName: true,
+            },
+          },
+        },
+      });
+      return this.toPublicUser(updatedUser);
     });
-    await this.prisma.emailOtp.update({
-      where: { id: otpId },
-      data: { consumedAt: new Date() },
-    });
-    return this.toPublicUser(user);
   }
 
   async requestPhoneChange(userId: string, phone: string) {
@@ -193,8 +223,8 @@ export class AuthService {
     const contact = phone ? normalizePhone(phone) : email!.trim().toLowerCase();
     const user = phone
       ? await this.prisma.user.findFirst({
-          where: { phone: { in: phoneLookupCandidates(contact) } },
-        })
+        where: { phone: { in: phoneLookupCandidates(contact) } },
+      })
       : await this.prisma.user.findUnique({ where: { email: contact } });
     return { contact, user: user?.isActive === false ? null : user };
   }
@@ -233,7 +263,6 @@ export class AuthService {
       );
     return { verified: true };
   }
-
   async resetPassword(
     email: string | undefined,
     code: string,
@@ -241,23 +270,77 @@ export class AuthService {
     phone?: string,
   ) {
     const { contact, user } = await this.passwordResetAccount(email, phone);
-    if (!user)
+
+    if (!user) {
       throw new BadRequestException(
         'The reset code is invalid or has expired.',
       );
-    if (phone) await this.otpService.consumeVerifiedPhoneReset(contact, code);
-    else
-      await this.otpService.consumeVerifiedEmailOtp(
-        contact,
-        code,
-        'PASSWORD_RESET',
-      );
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: await bcrypt.hash(password, 12) },
-    });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    if (phone) {
+      // Consume the verified Twilio phone OTP.
+      await this.otpService.consumeVerifiedPhoneReset(contact, code);
+
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+    } else {
+      // Consume the verified email OTP and update the password atomically.
+      await this.prisma.$transaction(async (tx) => {
+        const otpRecord = await tx.emailOtp.findFirst({
+          where: {
+            email: contact,
+            userId: user.id,
+            purpose: 'PASSWORD_RESET',
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+
+        if (!otpRecord) {
+          throw new BadRequestException(
+            'Verify a valid reset code before updating your password.',
+          );
+        }
+
+        const consumed = await tx.emailOtp.updateMany({
+          where: {
+            id: otpRecord.id,
+            email: contact,
+            userId: user.id,
+            purpose: 'PASSWORD_RESET',
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          data: {
+            consumedAt: new Date(),
+          },
+        });
+
+        if (consumed.count !== 1) {
+          throw new BadRequestException(
+            'This reset code has expired or has already been used.',
+          );
+        }
+
+        await tx.user.update({
+          where: { id: user.id },
+          data: { passwordHash },
+        });
+      });
+    }
+
     return { message: 'Password updated successfully.' };
   }
+
 
   // ============================================================
   // REGISTER
@@ -348,12 +431,12 @@ export class AuthService {
     const role = roleByRegistrationType[registrationType];
     const referrer = registerDto.referralCode
       ? await this.prisma.user.findFirst({
-          where: {
-            referralCode: registerDto.referralCode,
-            isActive: true,
-            isVerified: true,
-          },
-        })
+        where: {
+          referralCode: registerDto.referralCode,
+          isActive: true,
+          isVerified: true,
+        },
+      })
       : null;
     if (registerDto.referralCode && !referrer)
       throw new BadRequestException(
@@ -368,18 +451,96 @@ export class AuthService {
     // CREATE ACCOUNT
     // ============================================================
 
-    const user = await this.prisma.user.create({
-      data: {
-        phone: normalizedPhone,
-        firstName,
-        lastName,
-        email: normalizedEmail,
-        passwordHash,
-        registrationType,
-        ...(registrationType === 'BUYER' ? { buyerOnboardingStep: 0 } : {}),
-        role,
-        ...(referrer
-          ? {
+    const user = await this.prisma.$transaction(async (tx) => {
+      // Every contact supplied during registration must be verified.
+      // Consume the records and create the account atomically.
+
+      if (normalizedEmail) {
+        const emailOtp = await tx.emailOtp.findFirst({
+          where: {
+            email: normalizedEmail,
+            purpose: 'REGISTRATION',
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+
+        if (!emailOtp) {
+          throw new BadRequestException(
+            'Verify your email address before creating your account.',
+          );
+        }
+
+        const consumedEmailOtp = await tx.emailOtp.updateMany({
+          where: {
+            id: emailOtp.id,
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          data: { consumedAt: new Date() },
+        });
+
+        if (consumedEmailOtp.count !== 1) {
+          throw new BadRequestException(
+            'Your email verification has expired or has already been used.',
+          );
+        }
+      }
+
+      if (normalizedPhone) {
+        const phoneOtp = await tx.phoneOtp.findFirst({
+          where: {
+            phone: normalizedPhone,
+            purpose: 'REGISTRATION',
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+
+        if (!phoneOtp) {
+          throw new BadRequestException(
+            'Verify your phone number before creating your account.',
+          );
+        }
+
+        const consumedPhoneOtp = await tx.phoneOtp.updateMany({
+          where: {
+            id: phoneOtp.id,
+            verified: true,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: 5 },
+          },
+          data: { consumedAt: new Date() },
+        });
+
+        if (consumedPhoneOtp.count !== 1) {
+          throw new BadRequestException(
+            'Your phone verification has expired or has already been used.',
+          );
+        }
+      }
+
+      return tx.user.create({
+        data: {
+          phone: normalizedPhone,
+          firstName,
+          lastName,
+          email: normalizedEmail,
+          passwordHash,
+          registrationType,
+          ...(registrationType === 'BUYER' ? { buyerOnboardingStep: 0 } : {}),
+          role,
+          ...(referrer
+            ? {
               referredBy: {
                 create: {
                   referrerUserId: referrer.id,
@@ -390,16 +551,16 @@ export class AuthService {
                 },
               },
             }
-          : {}),
+            : {}),
 
-        authProvider: normalizedPhone ? 'PHONE' : 'EMAIL',
+          authProvider: normalizedPhone ? 'PHONE' : 'EMAIL',
 
-        // TEMPORARY: OTP verification bypassed
-        isVerified: true,
-
-        // Since email verification is currently bypassed too
-        emailVerified: Boolean(normalizedEmail),
-      },
+          // Account verification is granted only after the supplied
+          // contact details have passed OTP verification.
+          isVerified: true,
+          emailVerified: Boolean(normalizedEmail),
+        },
+      });
     });
 
     // ============================================================
@@ -429,25 +590,25 @@ export class AuthService {
 
     const user = normalizedEmail
       ? await this.prisma.user.findUnique({
-          where: {
-            email: normalizedEmail,
+        where: {
+          email: normalizedEmail,
+        },
+        include: {
+          vendorProfile: {
+            select: { setupCompleted: true, storeName: true },
           },
-          include: {
-            vendorProfile: {
-              select: { setupCompleted: true, storeName: true },
-            },
-          },
-        })
+        },
+      })
       : await this.prisma.user.findFirst({
-          where: {
-            phone: { in: phoneLookupCandidates(normalizedPhone!) },
+        where: {
+          phone: { in: phoneLookupCandidates(normalizedPhone!) },
+        },
+        include: {
+          vendorProfile: {
+            select: { setupCompleted: true, storeName: true },
           },
-          include: {
-            vendorProfile: {
-              select: { setupCompleted: true, storeName: true },
-            },
-          },
-        });
+        },
+      });
 
     if (!user) {
       throw new UnauthorizedException('Invalid email/phone or password.');
@@ -498,14 +659,27 @@ export class AuthService {
       throw new NotFoundException('User not found.');
     }
 
-    const { firstName, lastName, dateOfBirth, state, city, interests, buyerOnboardingStep } =
-      updateProfileDto;
+    const {
+      firstName,
+      lastName,
+      dateOfBirth,
+      state,
+      city,
+      interests,
+      buyerOnboardingStep,
+    } = updateProfileDto;
 
     if (buyerOnboardingStep !== undefined) {
       if (buyerOnboardingStep > (user.buyerOnboardingStep ?? 0) + 1)
-        throw new BadRequestException('Complete the current profile step first.');
-      if (buyerOnboardingStep >= 1 &&
-          (!(firstName ?? user.firstName)?.trim() || !(state ?? user.state)?.trim() || !(city ?? user.city)?.trim()))
+        throw new BadRequestException(
+          'Complete the current profile step first.',
+        );
+      if (
+        buyerOnboardingStep >= 1 &&
+        (!(firstName ?? user.firstName)?.trim() ||
+          !(state ?? user.state)?.trim() ||
+          !(city ?? user.city)?.trim())
+      )
         throw new BadRequestException('Add your name, state, and city.');
       if (buyerOnboardingStep >= 2 && !user.emailVerified)
         throw new BadRequestException('Verify your email before continuing.');
@@ -545,8 +719,14 @@ export class AuthService {
       },
 
       data: {
-        ...(buyerOnboardingStep !== undefined && (user.buyerOnboardingStep === null || user.buyerOnboardingStep === undefined || buyerOnboardingStep > user.buyerOnboardingStep) && {
-          buyerOnboardingStep: Math.max(user.buyerOnboardingStep ?? 0, buyerOnboardingStep),
+        ...(buyerOnboardingStep !== undefined &&
+          (user.buyerOnboardingStep === null ||
+            user.buyerOnboardingStep === undefined ||
+            buyerOnboardingStep > user.buyerOnboardingStep) && {
+          buyerOnboardingStep: Math.max(
+            user.buyerOnboardingStep ?? 0,
+            buyerOnboardingStep,
+          ),
         }),
         ...(firstName !== undefined && {
           firstName: firstName.trim(),

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { EmailOtpPurpose, PhoneOtpPurpose } from 'generated/prisma/enums';
 import { PrismaService } from 'prisma/prisma.service';
@@ -11,7 +12,8 @@ import { normalizePhone } from '../phone/normalize-phone';
 
 @Injectable()
 export class OtpService {
-  private readonly OTP_EXPIRY_MINUTES = 2;
+  private readonly PHONE_OTP_EXPIRY_MINUTES = 2;
+  private readonly EMAIL_OTP_EXPIRY_MINUTES = 10;
   private readonly MAX_ATTEMPTS = 5;
 
   constructor(
@@ -19,7 +21,7 @@ export class OtpService {
     @Inject(OTP_PROVIDER) private readonly otpProvider: OtpProvider,
     @Inject(EMAIL_OTP_PROVIDER)
     private readonly emailOtpProvider: EmailOtpProvider,
-  ) {}
+  ) { }
 
   async sendPhoneOtp(phone: string, purpose: PhoneOtpPurpose = 'REGISTRATION') {
     const normalizedPhone = normalizePhone(phone);
@@ -40,12 +42,12 @@ export class OtpService {
 
     if (existingOtp) {
       throw new BadRequestException(
-        'A verification code has already beem sent. Please wait before requesting another.',
+        'A verification code has already been sent. Please wait before requesting another.',
       );
     }
     const { pinId } = await this.otpProvider.sendOtp(normalizedPhone);
     const expiresAt = new Date(
-      Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000,
+      Date.now() + this.PHONE_OTP_EXPIRY_MINUTES * 60 * 1000,
     );
 
     await this.prisma.phoneOtp.create({
@@ -60,7 +62,7 @@ export class OtpService {
     });
     return {
       message: 'Verification code sent.',
-      expiresIn: this.OTP_EXPIRY_MINUTES * 60,
+      expiresIn: this.PHONE_OTP_EXPIRY_MINUTES * 60,
     };
   }
 
@@ -175,43 +177,80 @@ export class OtpService {
       );
   }
 
+  async consumeVerifiedPhoneRegistrationOtp(phone: string) {
+    const consumed = await this.prisma.phoneOtp.updateMany({
+      where: {
+        phone: normalizePhone(phone),
+        purpose: 'REGISTRATION',
+        verified: true,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.MAX_ATTEMPTS },
+      },
+      data: { consumedAt: new Date() },
+    });
+
+    if (consumed.count !== 1) {
+      throw new BadRequestException(
+        'Verify your phone number before creating your account.',
+      );
+    }
+  }
+
   async sendEmailOtp(email: string, purpose: EmailOtpPurpose, userId?: string) {
     const normalizedEmail = email.trim().toLowerCase();
+
+
     const existingOtp = await this.prisma.emailOtp.findFirst({
       where: {
         email: normalizedEmail,
-        purpose,
         verified: false,
+        consumedAt: null,
         expiresAt: { gt: new Date() },
       },
       orderBy: { createdAt: 'desc' },
     });
+
     if (existingOtp) {
-      throw new BadRequestException(
-        'A verification code has already been sent. Please wait before requesting another.',
-      );
+      return {
+        message: 'A verification code has already been sent.',
+        expiresIn: Math.max(0, Math.ceil((existingOtp.expiresAt.getTime() - Date.now()) / 1000),),
+      };
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const codeHash = await bcrypt.hash(otp, 10);
+    // Twilio generates the actual verification code.
+    // This random value only satisfies the existing required database column.
+    const codeHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
+
     const expiresAt = new Date(
-      Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000,
+      Date.now() + this.EMAIL_OTP_EXPIRY_MINUTES * 60 * 1000,
     );
-    await this.prisma.emailOtp.create({
-      data: { codeHash, email: normalizedEmail, expiresAt, purpose, userId },
+
+    const otpRecord = await this.prisma.emailOtp.create({
+      data: {
+        codeHash,
+        email: normalizedEmail,
+        expiresAt,
+        purpose,
+        userId,
+      },
     });
-    await this.emailOtpProvider.sendOtp(
-      normalizedEmail,
-      otp,
-      purpose === 'REGISTRATION'
-        ? 'registration'
-        : purpose === 'EMAIL_CHANGE'
-          ? 'email change'
-          : 'password reset',
-    );
+
+    try {
+      await this.emailOtpProvider.sendOtp(normalizedEmail);
+    } catch (error) {
+      // Expire the record so a failed delivery does not block another request.
+      await this.prisma.emailOtp.update({
+        where: { id: otpRecord.id },
+        data: { expiresAt: new Date() },
+      });
+
+      throw error;
+    }
+
     return {
       message: 'Verification code sent.',
-      expiresIn: this.OTP_EXPIRY_MINUTES * 60,
+      expiresIn: this.EMAIL_OTP_EXPIRY_MINUTES * 60,
     };
   }
 
@@ -222,6 +261,7 @@ export class OtpService {
     userId?: string,
   ) {
     const normalizedEmail = email.trim().toLowerCase();
+
     const otpRecord = await this.prisma.emailOtp.findFirst({
       where: {
         email: normalizedEmail,
@@ -232,74 +272,106 @@ export class OtpService {
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (!otpRecord)
+
+    if (!otpRecord) {
       throw new BadRequestException('No verification code found.');
+    }
+
     if (otpRecord.expiresAt < new Date()) {
       throw new BadRequestException(
         'Verification code has expired. Please request a new code.',
       );
     }
+
     if (otpRecord.attempts >= this.MAX_ATTEMPTS) {
       throw new BadRequestException(
         'Too many incorrect attempts. Please request a new code.',
       );
     }
-    if (!(await bcrypt.compare(code, otpRecord.codeHash))) {
+
+    const isValid = await this.emailOtpProvider.verifyOtp(
+      normalizedEmail,
+      code,
+    );
+
+    if (!isValid) {
       await this.prisma.emailOtp.update({
         where: { id: otpRecord.id },
         data: { attempts: { increment: 1 } },
       });
+
       throw new BadRequestException('The verification code is incorrect.');
     }
-    await this.prisma.emailOtp.update({
-      where: { id: otpRecord.id },
+
+    const updated = await this.prisma.emailOtp.updateMany({
+      where: {
+        id: otpRecord.id,
+        verified: false,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.MAX_ATTEMPTS },
+      },
       data: { verified: true },
     });
+
+    if (updated.count !== 1) {
+      throw new BadRequestException(
+        'This verification code has expired or has already been used.',
+      );
+    }
+
     return otpRecord.id;
   }
 
-  async consumeVerifiedEmailOtp(
+  async consumeVerifiedEmailRegistrationOtp(email: string) {
+    await this.consumeVerifiedEmailOtpRecord(email, 'REGISTRATION');
+  }
+
+  async consumeVerifiedEmailOtp(email: string, _code: string, purpose: EmailOtpPurpose, userId?: string,) {
+    await this.consumeVerifiedEmailOtpRecord(email, purpose, userId);
+  }
+
+  private async consumeVerifiedEmailOtpRecord(
     email: string,
-    code: string,
     purpose: EmailOtpPurpose,
+    userId?: string,
   ) {
     const normalizedEmail = email.trim().toLowerCase();
+
     const otpRecord = await this.prisma.emailOtp.findFirst({
       where: {
         email: normalizedEmail,
         purpose,
+        ...(userId ? { userId } : {}),
         verified: true,
         consumedAt: null,
         expiresAt: { gt: new Date() },
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (
-      !otpRecord ||
-      otpRecord.attempts >= this.MAX_ATTEMPTS ||
-      !(await bcrypt.compare(code, otpRecord.codeHash))
-    ) {
-      if (otpRecord)
-        await this.prisma.emailOtp.update({
-          where: { id: otpRecord.id },
-          data: { attempts: { increment: 1 } },
-        });
+
+    if (!otpRecord || otpRecord.attempts >= this.MAX_ATTEMPTS) {
       throw new BadRequestException(
-        'Verify a valid code before updating your password.',
+        'Verify a valid code before continuing.',
       );
     }
+
     const consumed = await this.prisma.emailOtp.updateMany({
       where: {
         id: otpRecord.id,
+        verified: true,
         consumedAt: null,
         expiresAt: { gt: new Date() },
         attempts: { lt: this.MAX_ATTEMPTS },
       },
       data: { consumedAt: new Date() },
     });
-    if (consumed.count !== 1)
+
+    if (consumed.count !== 1) {
       throw new BadRequestException(
-        'This reset code has expired or has already been used.',
+        'This verification code has expired or has already been used.',
       );
+    }
   }
+
 }
