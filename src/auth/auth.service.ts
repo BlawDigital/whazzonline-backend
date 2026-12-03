@@ -1,3 +1,5 @@
+import { ensureReferralCode, referralCodeCandidates } from '../referrals/referral-code';
+import { recordReferralEvent } from '../referrals/referral-events';
 import {
   BadRequestException,
   ConflictException,
@@ -431,21 +433,24 @@ export class AuthService {
     const role = roleByRegistrationType[registrationType];
     const referrer = registerDto.referralCode
       ? await this.prisma.user.findFirst({
-        where: {
-          referralCode: registerDto.referralCode,
-          isActive: true,
-          isVerified: true,
-        },
-      })
+          where: {
+            referralCode: { in: referralCodeCandidates(registerDto.referralCode) },
+            isActive: true,
+            isVerified: true,
+          },
+        })
       : null;
     if (registerDto.referralCode && !referrer)
       throw new BadRequestException(
         'This referral link is invalid or no longer active.',
       );
-    if (registerDto.referralCode && registrationType === 'BUYER')
-      throw new BadRequestException(
-        'This invitation is for a merchant account. Choose Seller or Business to continue.',
-      );
+    // A person cannot refer themselves with a second account or their own code.
+    if (
+      referrer &&
+      ((normalizedEmail && referrer.email === normalizedEmail) ||
+        (normalizedPhone && referrer.phone === normalizedPhone))
+    )
+      throw new BadRequestException('You cannot use your own referral code.');
 
     // ============================================================
     // CREATE ACCOUNT
@@ -546,7 +551,9 @@ export class AuthService {
                   referrerUserId: referrer.id,
                   refereeName:
                     [firstName, lastName].filter(Boolean).join(' ') ||
-                    'New merchant',
+                    (registrationType === 'BUYER'
+                      ? 'New customer'
+                      : 'New merchant'),
                   rewardAmount: 0,
                 },
               },
@@ -562,6 +569,21 @@ export class AuthService {
         },
       });
     });
+
+    // The account is verified at creation, so it gets its permanent code now.
+    await ensureReferralCode(this.prisma, user.id);
+    if (referrer) {
+      const referral = await this.prisma.referral.findUnique({
+        where: { refereeUserId: user.id },
+        select: { id: true },
+      });
+      await recordReferralEvent(this.prisma, {
+        referrerUserId: referrer.id,
+        referralId: referral?.id,
+        type: 'SIGNED_UP',
+        metadata: { registrationType },
+      });
+    }
 
     // ============================================================
     // GENERATE LOGIN TOKEN

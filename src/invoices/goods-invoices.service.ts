@@ -1,3 +1,5 @@
+import { OrderConfirmationEmailService } from './order-confirmation-email.service';
+import { ReferralRewardsService } from '../referrals/referral-rewards.service';
 import { existingOrNewThread } from '../messaging/conversation-thread';
 import {
   storedVariants,
@@ -18,6 +20,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -78,7 +81,12 @@ const hash = (value: string) =>
   createHash('sha256').update(value).digest('hex');
 @Injectable()
 export class GoodsInvoicesService {
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly referralRewards?: ReferralRewardsService,
+    @Optional()
+    private readonly confirmationEmails?: OrderConfirmationEmailService,
+  ) {}
   async walletOrder(userId: string, orderId: string) {
     const order = await this.prisma.commerceOrder.findFirst({
       where: { id: orderId, userId },
@@ -955,7 +963,9 @@ export class GoodsInvoicesService {
           include: { invoices: true },
         });
       });
-      return completeCheckout(created);
+      // Not awaited: the confirmation email must never slow or fail checkout.
+      void this.confirmationEmails?.queue(created.id);
+      return created;
     } catch (error) {
       if (
         checkoutKey &&
@@ -1804,6 +1814,11 @@ export class GoodsInvoicesService {
     if (!timingSafeEqual(expected, Buffer.from(signature, 'hex')))
       throw new UnauthorizedException('Invalid payment signature.');
     if (event.event === 'charge.success') await this.verify(invoice.id, null);
+    if (
+      event.event === 'refund.processed' ||
+      event.event === 'charge.dispute.create'
+    )
+      await this.referralRewards?.onOrderReversed(invoice.orderId, event.event);
     return { received: true };
   }
   async chatInvoice(
