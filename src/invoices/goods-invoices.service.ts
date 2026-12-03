@@ -965,7 +965,7 @@ export class GoodsInvoicesService {
       });
       // Not awaited: the confirmation email must never slow or fail checkout.
       void this.confirmationEmails?.queue(created.id);
-      return created;
+      return completeCheckout(created);
     } catch (error) {
       if (
         checkoutKey &&
