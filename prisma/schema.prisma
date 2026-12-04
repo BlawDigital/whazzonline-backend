@@ -85,6 +85,7 @@ model User {
   wallet                Wallet?
   walletPinChallenges   WalletPinChallenge[]
   referrals             Referral[]                  @relation("Referrer")
+  reviewedReferrals     Referral[]                  @relation("ReferralReviewer")
   referralNotifications ReferralNotification[]
   cartItems             CommerceCartItem[]
   orders                CommerceOrder[]
@@ -218,12 +219,18 @@ model Referral {
   qualifiedAt       DateTime?
   qualifyingOrderId String?                @unique
   statusReason      String?
+  flaggedAt         DateTime?
+  flagReason        String?
+  reviewedAt        DateTime?
+  reviewedByUserId  String?
+  reviewedBy        User?                    @relation("ReferralReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
   payout            ReferralPayout?
   auditLogs         ReferralAuditLog[]
   notifications     ReferralNotification[]
 
   @@index([referrerUserId, createdAt])
   @@index([status])
+  @@index([flaggedAt, reviewedAt])
 }
 
 model ReferralProgramConfig {
