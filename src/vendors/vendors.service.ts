@@ -43,12 +43,12 @@ function normalizeOptionalVariant(value?: string) {
 
 @Injectable()
 export class VendorsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
-  private async paystackRequest<T>(path:string, method: 'GET' | 'POST' | 'PUT', body?: Record <string, unknown>,): Promise<T>{
+  private async paystackRequest<T>(path: string, method: 'GET' | 'POST' | 'PUT', body?: Record<string, unknown>,): Promise<T> {
     const secret = process.env.PAYSTACK_SECRET_KEY;
 
-    if(!secret){
+    if (!secret) {
       throw new ServiceUnavailableException('Market place payments are not configured.',);
     }
     let response: Response;
@@ -56,23 +56,23 @@ export class VendorsService {
     try {
       response = await fetch(`https://api.paystack.co/${path}`, {
         method,
-        headers:{
+        headers: {
           Authorization: `Bearer ${secret}`,
-          'Content-Type': 'applicatiuon/json',
+          'Content-Type': 'application/json',
         },
-        ...(body ? {body: JSON.stringify(body) } : {}),
+        ...(body ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(12000),
       });
-      
+
     } catch {
       throw new ServiceUnavailableException('Unable to connect to Paystack. Please try again.',);
     }
-    const result =  (await response.json()) as {
+    const result = (await response.json()) as {
       status: boolean;
       message?: string;
       data?: T;
     };
-    if(!response.ok || !result.status || !result.data){
+    if (!response.ok || !result.status || !result.data) {
       throw new BadGatewayException(result.message || 'Paystack could not process the result.',);
     }
     return result.data;
@@ -99,6 +99,7 @@ export class VendorsService {
         bankCode: true,
         bankName: true,
         storeName: true,
+        paystackSubaccountCode:true,
       },
     });
     if (!profile) throw new NotFoundException('Vendor profile not found.');
@@ -234,6 +235,7 @@ export class VendorsService {
       storeName: profile.storeName,
       totalSales: grossSales,
       transactions,
+      paystackConnected: Boolean(profile.paystackSubaccountCode),
     };
   }
 
@@ -297,13 +299,13 @@ export class VendorsService {
     const [sales, trustees] = await Promise.all([
       products.length
         ? this.prisma.commerceOrderItem.groupBy({
-            by: ['productId'],
-            where: {
-              productId: { in: products.map((product) => product.id) },
-              order: { status: 'delivered' },
-            },
-            _sum: { quantity: true },
-          })
+          by: ['productId'],
+          where: {
+            productId: { in: products.map((product) => product.id) },
+            order: { status: 'delivered' },
+          },
+          _sum: { quantity: true },
+        })
         : Promise.resolve([]),
       this.prisma.vendorTrustReview.groupBy({
         by: ['reviewerUserId'],
@@ -716,31 +718,31 @@ export class VendorsService {
             };
             const offer = await (draftId
               ? transaction.offer.update({
-                  where: { id: draftId, status: 'DRAFT' },
-                  data: {
-                    ...data,
-                    createRequestId: dto.requestId
-                      ? `${userId}:${dto.requestId}`
-                      : undefined,
-                    products: {
-                      deleteMany: {},
-                      create: productIds.map((productId) => ({ productId })),
-                    },
+                where: { id: draftId, status: 'DRAFT' },
+                data: {
+                  ...data,
+                  createRequestId: dto.requestId
+                    ? `${userId}:${dto.requestId}`
+                    : undefined,
+                  products: {
+                    deleteMany: {},
+                    create: productIds.map((productId) => ({ productId })),
                   },
-                  include: { products: { include: { product: true } } },
-                })
+                },
+                include: { products: { include: { product: true } } },
+              })
               : transaction.offer.create({
-                  data: {
-                    ...data,
-                    createRequestId: dto.requestId
-                      ? `${userId}:${dto.requestId}`
-                      : null,
-                    products: {
-                      create: productIds.map((productId) => ({ productId })),
-                    },
+                data: {
+                  ...data,
+                  createRequestId: dto.requestId
+                    ? `${userId}:${dto.requestId}`
+                    : null,
+                  products: {
+                    create: productIds.map((productId) => ({ productId })),
                   },
-                  include: { products: { include: { product: true } } },
-                }));
+                },
+                include: { products: { include: { product: true } } },
+              }));
             return {
               ...offer,
               products: offer.products.map(({ product }) => product),
@@ -878,10 +880,10 @@ export class VendorsService {
             : dto.action === 'DELETE'
               ? { status: 'DELETED' as const }
               : {
-                  category: dto.category!,
-                  mainCategory: dto.mainCategory ?? dto.category!,
-                  subCategories: [dto.category!],
-                };
+                category: dto.category!,
+                mainCategory: dto.mainCategory ?? dto.category!,
+                subCategories: [dto.category!],
+              };
     await this.prisma.product.updateMany({
       where: { id: { in: productIds }, vendorProfileId: profile.id },
       data,
@@ -955,13 +957,13 @@ export class VendorsService {
         ...dto,
         storefrontDetails: dto.storefrontDetails
           ? {
-              ...dto.storefrontDetails,
-              businessHours:
-                dto.storefrontDetails.businessHours?.map((row) => ({
-                  label: row.label.trim(),
-                  value: row.value.trim(),
-                })) ?? [],
-            }
+            ...dto.storefrontDetails,
+            businessHours:
+              dto.storefrontDetails.businessHours?.map((row) => ({
+                label: row.label.trim(),
+                value: row.value.trim(),
+              })) ?? [],
+          }
           : undefined,
         socialLinks: dto.socialLinks?.map((link) => ({
           label: link.label.trim(),
@@ -1028,11 +1030,11 @@ export class VendorsService {
         ...uploads,
         ...(uploads.cacUrl || !existing.setupCompleted
           ? {
-              reviewStatus: 'DRAFT',
-              setupCompleted: false,
-              submittedAt: null,
-              termsAcceptedAt: null,
-            }
+            reviewStatus: 'DRAFT',
+            setupCompleted: false,
+            submittedAt: null,
+            termsAcceptedAt: null,
+          }
           : {}),
       },
     });
@@ -1076,30 +1078,106 @@ export class VendorsService {
   // }
 
 
-  async saveBank(userId: string, dto: SaveVendorBankDto){
+  async saveBank(userId: string, dto: SaveVendorBankDto) {
     await this.requireVendorUser(userId);
 
-
     const existing = await this.prisma.vendorProfile.findUnique({
-      where:{userId},
+      where: { userId },
     });
 
-    if(!existing){
-      throw new NotFoundException('Save the vendor profilew before adding payment details.',);
+    if (!existing) {
+      throw new NotFoundException(
+        'Save the vendor profile before adding payment details.',
+      );
     }
-    const account = await this.paystackRequest<{account_name: string; account_number: string}>(
+
+    const account = await this.paystackRequest<{
+      account_name: string;
+      account_number: string;
+    }>(
       `bank/resolve?account_number=${encodeURIComponent(dto.accountNumber)}&bank_code=${encodeURIComponent(dto.bankCode)}`,
-    'GET',
+      'GET',
     );
-    const subaccount = existing.paystackSubaccountCode ? await this.paystackRequest<{subaccount_code: string}>(
 
+    const bankChanged =
+      existing.bankAccountNumber !== dto.accountNumber ||
+      existing.bankCode !== dto.bankCode;
 
-     `subaccount/${encodeURIComponent(existing.paystackSubaccountCode)}`,
+    return this.prisma.vendorProfile.update({
+      where: { userId },
+      data: {
+        bankAccountName: account.account_name,
+        bankAccountNumber: dto.accountNumber,
+        bankCode: dto.bankCode,
+        bankName: dto.bankName,
+
+        // Require reconnection if the settlement account changes.
+        ...(bankChanged ? { paystackSubaccountCode: null } : {}),
+
+        reviewStatus: 'DRAFT',
+        setupCompleted: false,
+        submittedAt: null,
+        termsAcceptedAt: null,
+      },
+    });
+  }
+  async connectPaystackAccount(userId: string) {
+  await this.requireVendorUser(userId);
+
+  const profile = await this.prisma.vendorProfile.findUnique({
+    where: { userId },
+    select: {
+      storeName: true,
+      bankName: true,
+      bankCode: true,
+      bankAccountName: true,
+      bankAccountNumber: true,
+      paystackSubaccountCode: true,
+    },
+  });
+
+  if (!profile) {
+    throw new NotFoundException('Vendor profile not found.');
+  }
+
+  if (
+    !profile.bankName ||
+    !profile.bankCode ||
+    !profile.bankAccountNumber ||
+    !profile.bankAccountName
+  ) {
+    throw new BadRequestException(
+      'Add and verify your bank details in Store Setup before connecting Paystack.',
+    );
+  }
+
+  // Verify the previously saved settlement account again.
+  const account = await this.paystackRequest<{
+    account_name: string;
+    account_number: string;
+  }>(
+    `bank/resolve?account_number=${encodeURIComponent(profile.bankAccountNumber)}&bank_code=${encodeURIComponent(profile.bankCode)}`,
+    'GET',
+  );
+
+  const normalizeName = (name: string) =>
+    name.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (
+    normalizeName(account.account_name) !==
+    normalizeName(profile.bankAccountName)
+  ) {
+    throw new BadRequestException(
+      'The saved bank account name does not match the verified account. Please update your bank details.',
+    );
+  }
+
+  const subaccount = profile.paystackSubaccountCode
+    ? await this.paystackRequest<{ subaccount_code: string }>(
+        `subaccount/${encodeURIComponent(profile.paystackSubaccountCode)}`,
         'PUT',
         {
-          business_name: existing.storeName,
-          settlement_bank: dto.bankCode,
-          account_number: dto.accountNumber,
+          business_name: profile.storeName,
           percentage_charge: 0,
         },
       )
@@ -1107,29 +1185,36 @@ export class VendorsService {
         'subaccount',
         'POST',
         {
-          business_name: existing.storeName,
-          settlement_bank: dto.bankCode,
-          account_number: dto.accountNumber,
+          business_name: profile.storeName,
+          settlement_bank: profile.bankCode,
+          account_number: profile.bankAccountNumber,
           percentage_charge: 0,
         },
       );
 
-  return this.prisma.vendorProfile.update({
+  if (!subaccount.subaccount_code) {
+    throw new BadGatewayException(
+      'Paystack did not return a valid subaccount code.',
+    );
+  }
+
+  await this.prisma.vendorProfile.update({
     where: { userId },
     data: {
-      bankAccountName: account.account_name,
-      bankAccountNumber: dto.accountNumber,
-      bankCode: dto.bankCode,
-      bankName: dto.bankName,
       paystackSubaccountCode: subaccount.subaccount_code,
-      reviewStatus: 'DRAFT',
-      setupCompleted: false,
-      submittedAt: null,
-      termsAcceptedAt: null,
     },
   });
-}
 
+  return {
+    connected: true,
+    message: 'Your Paystack settlement account is connected successfully.',
+    bankAccount: {
+      accountName: account.account_name,
+      bankName: profile.bankName,
+      accountNumberLast4: profile.bankAccountNumber.slice(-4),
+    },
+  };
+}
 
   async submitProfile(userId: string, dto: SubmitVendorProfileDto) {
     const user = await this.requireVendorUser(userId);

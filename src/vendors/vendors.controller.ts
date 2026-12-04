@@ -15,7 +15,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileFieldsInterceptor,FilesInterceptor,} from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FilesInterceptor, } from '@nestjs/platform-express';
 
 import { CreateVendorProductDto } from './dto/create-vendor-product.dto';
 import { BulkVendorProductDto } from './dto/bulk-vendor-product.dto';
@@ -57,7 +57,7 @@ export class VendorsController {
   constructor(
     private readonly vendorsService: VendorsService,
     private readonly community: StoreCommunityService,
-  ) {}
+  ) { }
 
   @Get(':userId/profile')
   @UseGuards(JwtAuthGuard)
@@ -415,6 +415,16 @@ export class VendorsController {
     this.requireOwner(request, userId);
     return this.vendorsService.saveBank(userId, dto);
   }
+  @Post(':userId/wallet/paystack/connect')
+  @UseGuards(JwtAuthGuard)
+  connectPaystackAccount(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.connectPaystackAccount(userId);
+  }
+
 
   @Post(':userId/submit')
   @UseGuards(JwtAuthGuard)

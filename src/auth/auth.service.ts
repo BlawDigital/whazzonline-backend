@@ -497,7 +497,7 @@ export class AuthService {
         }
       }
 
-      if (normalizedPhone) {
+      if (normalizedPhone && process.env.BYPASS_PHONE_OTP !== 'true') {
         const phoneOtp = await tx.phoneOtp.findFirst({
           where: {
             phone: normalizedPhone,
