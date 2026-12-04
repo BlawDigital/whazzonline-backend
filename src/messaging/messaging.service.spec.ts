@@ -67,13 +67,14 @@ describe('MessagingService', () => {
     prisma.vendorProfile.findFirst.mockResolvedValue({
       id: 'vendor-profile-id',
     });
-    prisma.conversation.findFirst.mockResolvedValue(null);
-    prisma.conversation.create.mockResolvedValue({
+    const conversation = {
       buyer: { avatarUrl: null, firstName: 'Buyer', lastName: null },
+      buyerFavorite: false,
+      buyerUserId: 'buyer-user-id',
       buyerLastReadAt: null,
-      favorite: false,
       id: 'conversation-id',
       messages: [],
+      sellerFavorite: false,
       sellerLastReadAt: null,
       status: 'OPEN',
       subject: 'Store enquiry',
@@ -84,11 +85,24 @@ describe('MessagingService', () => {
         storeName: 'Oden Store',
         userId: 'vendor-user-id',
       },
-    });
+      vendorProfileId: 'vendor-profile-id',
+    };
+    const tx = {
+      $queryRaw: jest.fn(),
+      conversation: {
+        create: jest.fn().mockResolvedValue({ id: 'conversation-id' }),
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(conversation),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (callback: (client: typeof tx) => Promise<unknown>) =>
+        await callback(tx),
+    );
 
     const result = await service.start('buyer-user-id', 'vendor-user-id');
 
-    expect(prisma.conversation.create).toHaveBeenCalledWith(
+    expect(tx.conversation.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: {
           buyerUserId: 'buyer-user-id',
