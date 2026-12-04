@@ -8,6 +8,7 @@ export const referralEventTypes = [
   'QUALIFIED',
   'REWARDED',
   'INELIGIBLE',
+  'FLAGGED',
   'EXPIRED',
   'VOIDED',
 ] as const;

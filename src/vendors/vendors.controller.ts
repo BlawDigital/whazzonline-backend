@@ -59,6 +59,12 @@ export class VendorsController {
     private readonly community: StoreCommunityService,
   ) { }
 
+  @Get('banks')
+  @UseGuards(JwtAuthGuard)
+  payoutBanks() {
+    return this.vendorsService.payoutBanks();
+  }
+
   @Get(':userId/profile')
   @UseGuards(JwtAuthGuard)
   findProfile(

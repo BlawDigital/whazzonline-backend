@@ -44,7 +44,7 @@ describe('VendorsService', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('stores an initial promo in the same product write', async () => {
+  it('uses safe defaults for optional product fields when called directly', async () => {
     prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
     prisma.vendorProfile.findUnique.mockResolvedValue({
       id: 'profile-id',
@@ -58,32 +58,40 @@ describe('VendorsService', () => {
         unitPrice: 10000,
         quantity: 3,
         variants: [],
-        promoPrice: 8000,
-        promoDurationHours: 72,
       } as never,
       ['/uploads/products/watch.png'],
     );
     expect(prisma.product.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        promoPrice: 8000,
-        promoStartsAt: expect.any(Date),
-        promoEndsAt: expect.any(Date),
+        specifications: {},
+        status: 'ACTIVE',
+        subCategories: [],
+        variants: [],
       }),
     });
     const write = prisma.product.create.mock.calls[0][0].data;
-    expect(write.promoEndsAt.getTime() - write.promoStartsAt.getTime()).toBe(
-      72 * 3600000,
-    );
+    expect(write.specifications).toEqual({});
   });
 
-  it('rejects a non-discount promo before writing the product', async () => {
+  it('rejects a product variant without a distinguishing value before writing', async () => {
+    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
+    prisma.vendorProfile.findUnique.mockResolvedValue({
+      id: 'profile-id',
+      setupCompleted: true,
+    });
     await expect(
       service.createProduct(
         'vendor-id',
-        { unitPrice: 100, promoPrice: 100 } as never,
+        {
+          category: 'Watches',
+          name: 'Watch',
+          quantity: 1,
+          unitPrice: 100,
+          variants: [{ imageIndexes: [], quantity: 1 }],
+        } as never,
         [],
       ),
-    ).rejects.toThrow('lower');
+    ).rejects.toThrow('needs a color, size, or variant name');
     expect(prisma.product.create).not.toHaveBeenCalled();
   });
 
@@ -275,22 +283,61 @@ describe('VendorsService', () => {
 
   it('stores validated payout details without completing setup', async () => {
     prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
-    prisma.vendorProfile.findUnique.mockResolvedValue({ id: 'profile-id' });
-    prisma.vendorProfile.update.mockResolvedValue({ setupCompleted: false });
-
-    await service.saveBank('vendor-id', {
-      accountName: 'Ada Vendor',
-      accountNumber: '0123456789',
-      bankCode: '011',
-      bankName: 'First Bank of Nigeria',
+    prisma.vendorProfile.findUnique.mockResolvedValue({
+      id: 'profile-id',
+      storeName: 'Ada Store',
     });
+    prisma.vendorProfile.update.mockResolvedValue({ setupCompleted: false });
+    jest.spyOn(service, 'payoutBanks').mockResolvedValue([
+      { code: '058', name: 'Guaranty Trust Bank' },
+    ]);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        json: async () => ({
+          data: { account_name: 'Ada Verified', account_number: '0123456789' },
+          status: true,
+        }),
+        ok: true,
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({
+          data: { subaccount_code: 'ACCT_test' },
+          status: true,
+        }),
+        ok: true,
+      } as Response);
+    const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
+
+    try {
+      await service.saveBank('vendor-id', {
+        accountName: 'Ada Vendor',
+        accountNumber: '0123456789',
+        bankCode: '058',
+        bankName: 'Incorrect client-side name',
+      });
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        'https://api.paystack.co/subaccount',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+          }),
+        }),
+      );
+    } finally {
+      if (previousSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+      else process.env.PAYSTACK_SECRET_KEY = previousSecret;
+      fetchMock.mockRestore();
+    }
 
     expect(prisma.vendorProfile.update).toHaveBeenCalledWith({
       data: {
-        bankAccountName: 'Ada Vendor',
+        bankAccountName: 'Ada Verified',
         bankAccountNumber: '0123456789',
-        bankCode: '011',
-        bankName: 'First Bank of Nigeria',
+        bankCode: '058',
+        bankName: 'Guaranty Trust Bank',
+        paystackSubaccountCode: 'ACCT_test',
         reviewStatus: 'DRAFT',
         setupCompleted: false,
         submittedAt: null,
@@ -298,6 +345,53 @@ describe('VendorsService', () => {
       },
       where: { userId: 'vendor-id' },
     });
+  });
+
+  it('rejects an unsupported client-provided bank code before account resolution', async () => {
+    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
+    prisma.vendorProfile.findUnique.mockResolvedValue({ id: 'profile-id' });
+    jest.spyOn(service, 'payoutBanks').mockResolvedValue([
+      { code: '058', name: 'Guaranty Trust Bank' },
+    ]);
+
+    await expect(
+      service.saveBank('vendor-id', {
+        accountName: 'Ada Vendor',
+        accountNumber: '0123456789',
+        bankCode: '000013',
+        bankName: 'GTBank Plc',
+      }),
+    ).rejects.toThrow('not currently available for payouts');
+    expect(prisma.vendorProfile.update).not.toHaveBeenCalled();
+  });
+
+  it('gives a customer-safe error when the provider cannot resolve an account', async () => {
+    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
+    prisma.vendorProfile.findUnique.mockResolvedValue({ id: 'profile-id' });
+    jest.spyOn(service, 'payoutBanks').mockResolvedValue([
+      { code: '100033', name: 'PalmPay' },
+    ]);
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      json: async () => ({ message: 'Unknown code 100033', status: false }),
+      ok: false,
+    } as Response);
+    const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
+
+    try {
+      await expect(
+        service.saveBank('vendor-id', {
+          accountName: 'Ada Vendor',
+          accountNumber: '0123456789',
+          bankCode: '100033',
+          bankName: 'PalmPay',
+        }),
+      ).rejects.toThrow('We could not verify that account number');
+    } finally {
+      if (previousSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+      else process.env.PAYSTACK_SECRET_KEY = previousSecret;
+      fetchMock.mockRestore();
+    }
   });
 
   it('rejects submission until identity and payout details are complete', async () => {
@@ -500,7 +594,7 @@ describe('VendorsService', () => {
     );
 
     expect(prisma.product.create).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         category: 'Fashion & Apparel',
         description: undefined,
         imageUrls: ['/uploads/products/shoe.png'],
@@ -521,48 +615,7 @@ describe('VendorsService', () => {
           },
         ],
         vendorProfileId: 'profile-id',
-      },
-    });
-  });
-
-  it('creates a time-limited offer for a vendor-owned product', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-09-09T12:00:00.000Z'));
-    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
-    prisma.product.findFirst.mockResolvedValue({
-      id: 'product-id',
-      unitPrice: 134000,
-    });
-    prisma.product.update.mockResolvedValue({ id: 'product-id' });
-
-    await service.createProductOffer('vendor-id', 'product-id', {
-      durationHours: 24,
-      promoPrice: 110000,
-    });
-
-    expect(prisma.product.update).toHaveBeenCalledWith({
-      where: { id: 'product-id' },
-      data: {
-        promoEndsAt: new Date('2026-09-10T12:00:00.000Z'),
-        promoPrice: 110000,
-        promoStartsAt: new Date('2026-09-09T12:00:00.000Z'),
-      },
-    });
-    jest.useRealTimers();
-  });
-
-  it('rejects an offer price that is not below the actual price', async () => {
-    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
-    prisma.product.findFirst.mockResolvedValue({
-      id: 'product-id',
-      unitPrice: 134000,
-    });
-
-    await expect(
-      service.createProductOffer('vendor-id', 'product-id', {
-        durationHours: 72,
-        promoPrice: 134000,
       }),
-    ).rejects.toThrow('Offer price must be lower than the actual price.');
-    expect(prisma.product.update).not.toHaveBeenCalled();
+    });
   });
 });

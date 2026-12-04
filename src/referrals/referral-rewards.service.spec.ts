@@ -1,5 +1,6 @@
 import {
   defaultReferralRules,
+  detectSuspiciousReferral,
   evaluateEligibility,
   ReferralRewardsService,
   type EligibilityInput,
@@ -68,6 +69,29 @@ describe('evaluateEligibility', () => {
   });
 });
 
+describe('detectSuspiciousReferral', () => {
+  it('flags shared email and phone after normalization', () => {
+    expect(
+      detectSuspiciousReferral(
+        { email: 'Member@example.com', phone: '+234 800-123-4567' },
+        { email: ' member@EXAMPLE.com ', phone: '08001234567' },
+      ),
+    ).toEqual([
+      'Referrer and referee share an email address.',
+      'Referrer and referee share a phone number.',
+    ]);
+  });
+
+  it('does not flag different identities or missing contact details', () => {
+    expect(
+      detectSuspiciousReferral(
+        { email: 'one@example.com', phone: null },
+        { email: 'two@example.com', phone: undefined },
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('ReferralRewardsService duplicate protection', () => {
   const order = {
     id: 'order-1',
@@ -103,9 +127,10 @@ describe('ReferralRewardsService duplicate protection', () => {
         }),
       },
       referralAuditLog: { create: audit },
+      referralEvent: { create: jest.fn().mockResolvedValue({}) },
       referralPayout: { create: jest.fn() },
-      $transaction: jest.fn(
-        async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+      $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(prisma),
       ),
     };
     return {
@@ -133,6 +158,36 @@ describe('ReferralRewardsService duplicate protection', () => {
     expect(prisma.referralPayout.create).not.toHaveBeenCalled();
     expect(audit).toHaveBeenCalledWith({
       data: expect.objectContaining({ event: 'DUPLICATE_REWARD_BLOCKED' }),
+    });
+  });
+
+  it('flags shared identities for review without creating a payout', async () => {
+    const { service, prisma, audit } = build('PENDING');
+    prisma.referral.findUnique.mockResolvedValue({
+      ...(await prisma.referral.findUnique({
+        where: { refereeUserId: 'referee' },
+      })),
+      referee: {
+        registrationType: 'BUYER',
+        email: 'same@example.com',
+        phone: null,
+      },
+      referrer: {
+        isActive: true,
+        email: ' SAME@example.com ',
+        phone: null,
+      },
+      flaggedAt: null,
+      reviewedAt: null,
+    });
+    prisma.referral.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.qualify('order-1')).resolves.toEqual({
+      status: 'FLAGGED',
+    });
+    expect(prisma.referralPayout.create).not.toHaveBeenCalled();
+    expect(audit).toHaveBeenCalledWith({
+      data: expect.objectContaining({ event: 'FLAGGED_FOR_REVIEW' }),
     });
   });
 });
