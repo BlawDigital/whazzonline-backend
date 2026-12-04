@@ -127,6 +127,9 @@ export class GoodsInvoicesService {
         include: { invoices: true },
       });
       if (!order) throw new NotFoundException('Order not found.');
+      if (order.paymentMethod === 'card' && order.paymentReference?.startsWith('market_')) {
+        throw new BadRequestException('This order was started with marketplace card checkout. Complte or verify that payment instead.',);
+      }
       if (
         order.invoices.length &&
         order.invoices.every((i) => i.status === 'PAID')
@@ -416,13 +419,18 @@ export class GoodsInvoicesService {
       (!guestToken || order.guestInvoiceTokenHash !== hash(guestToken))
     )
       throw new NotFoundException('Checkout not found.');
+
+
+    if (order.paymentMethod == 'card' && order.invoices.some((invoice) => invoice.status === 'VOID')) {
+      throw new BadRequestException('This marketplace checkout contains a cancelled invoice and cannot be resumed.',)
+    }
     return {
       id: order.id,
       total: order.total,
       paymentStatus: order.paymentStatus,
       paymentMethod: order.paymentMethod,
       reference: order.paymentReference,
-      authorizationUrl: null,
+      authorizationUrl: order.paystackAuthorizationUrl,
       invoices: order.invoices.map((i) => ({
         id: i.id,
         number: i.number,
@@ -553,6 +561,7 @@ export class GoodsInvoicesService {
     deliveryFee: number;
     conversationId?: string;
     recipient?: Prisma.InputJsonValue;
+
   }) {
     if (!['bank', 'card', 'pay_on_delivery'].includes(input.paymentMethod))
       throw new BadRequestException(
@@ -570,6 +579,7 @@ export class GoodsInvoicesService {
         bankAccountNumber: true,
         bankName: true,
         bankCode: true,
+        paystackSubaccountCode: true,
         setupCompleted: true,
         paymentConnections: { where: { enabled: true }, select: { id: true } },
       },
@@ -586,24 +596,24 @@ export class GoodsInvoicesService {
           'A merchant has not completed their payment account. Ask them to add their bank details before requesting an invoice.',
         );
       if (
-        input.paymentMethod === 'card' &&
-        (process.env.MERCHANT_PAYSTACK_CHECKOUT_ENABLED !== 'true' ||
-          !profile.paymentConnections.length)
+        input.paymentMethod === 'card' && !profile.paystackSubaccountCode
       )
-        throw new BadRequestException(
-          'Secure checkout is not connected for every merchant. Use bank transfer invoices.',
-        );
+        throw new BadRequestException('A merchant has not connected a verified Paystack settlement account. Card checkout is unavilable.',);
     }
     const guestToken = input.userId
       ? undefined
       : (input.guestAccessToken ?? randomBytes(32).toString('hex'));
-    const checkoutKey = input.idempotencyKey
-      ? `${input.userId ?? 'guest'}:${input.idempotencyKey}`
-      : null;
+    const checkoutKey = input.idempotencyKey ? `${input.userId ?? 'guest'}:${input.idempotencyKey}` : null;
+    const buyerEmail = input.userId ? (await this.prisma.user.findUnique({ where: { id: input.userId }, select: { email: true } })
+    )?.email : input.guest?.email;
+    if (input.paymentMethod === 'card' && !buyerEmail) {
+      throw new BadRequestException('A valid email address is required for card checkout.',);
+    }
     const receipt = (order: {
       id: string;
       total: number;
       paymentReference: string | null;
+      paystackAuthorizationUrl: string | null;
       invoices: {
         id: string;
         number: string;
@@ -617,7 +627,7 @@ export class GoodsInvoicesService {
       paymentStatus: 'pending',
       paymentMethod: input.paymentMethod,
       reference: order.paymentReference,
-      authorizationUrl: null,
+      authorizationUrl: order.paystackAuthorizationUrl,
       invoices: order.invoices.map((i) => ({
         id: i.id,
         number: i.number,
@@ -627,6 +637,80 @@ export class GoodsInvoicesService {
       })),
       guestAccessToken: guestToken,
     });
+    const completeCheckout = async (order: Parameters<typeof receipt>[0],) => {
+      if (input.paymentMethod === 'card' && order.invoices.some((invoice) => invoice.status === 'VOID')) {
+        throw new BadRequestException('This marketplace checkout contains a cancelled invoice and cannot be initialized.',);
+      }
+
+      if (input.paymentMethod !== 'card' || order.paystackAuthorizationUrl) {
+        return receipt(order);
+      }
+
+      if (!order.paymentReference) {
+        throw new ServiceUnavailableException(
+          'Marketplace payment reference is missing.',
+        );
+      }
+
+      const subaccounts = order.invoices.map((invoice) => {
+        const profile = profiles.find(
+          (p) => p.userId === invoice.vendorId,
+        );
+
+        if (!profile?.paystackSubaccountCode) {
+          throw new BadRequestException(
+            'A merchant has not connected a Paystack settlement account.',
+          );
+        }
+
+        return {
+          subaccount: profile.paystackSubaccountCode,
+          share: invoice.total * 100,
+        };
+      });
+
+      const payment = await this.platformPaystack(
+        'transaction/initialize',
+        {
+          email: buyerEmail,
+          amount: order.total * 100,
+          currency: 'NGN',
+          reference: order.paymentReference,
+          metadata: {
+            orderId: order.id,
+            purpose: 'marketplace_checkout',
+          },
+          split: {
+            name: `WhazzOnline order ${order.id}`,
+            type: 'flat',
+            currency: 'NGN',
+            bearer_type: 'account',
+            subaccounts,
+          },
+        },
+      );
+
+      const authorizationUrl = payment.authorization_url;
+
+      if (
+        typeof authorizationUrl !== 'string' ||
+        !authorizationUrl.startsWith('https://checkout.paystack.com/')
+      ) {
+        throw new ServiceUnavailableException(
+          'Paystack did not return a valid checkout URL.',
+        );
+      }
+
+      await this.prisma.commerceOrder.update({
+        where: { id: order.id },
+        data: { paystackAuthorizationUrl: authorizationUrl },
+      });
+
+      return receipt({
+        ...order,
+        paystackAuthorizationUrl: authorizationUrl,
+      });
+    };
     if (checkoutKey) {
       const existing = await this.prisma.commerceOrder.findUnique({
         where: { checkoutKey },
@@ -638,7 +722,7 @@ export class GoodsInvoicesService {
           existing.guestInvoiceTokenHash !== hash(guestToken!)
         )
           throw new NotFoundException('Checkout not found.');
-        return receipt(existing);
+        return completeCheckout(existing)
       }
     }
     try {
@@ -768,9 +852,9 @@ export class GoodsInvoicesService {
             );
         }
         const subtotal = pricedLines.reduce(
-            (sum, i) => sum + i.quantity * i.unitPrice,
-            0,
-          ),
+          (sum, i) => sum + i.quantity * i.unitPrice,
+          0,
+        ),
           total = subtotal + deliveryTotal;
         const order = await tx.commerceOrder.create({
           data: {
@@ -781,7 +865,7 @@ export class GoodsInvoicesService {
             guestPhone: input.guest?.phone,
             guestInvoiceTokenHash: guestToken ? hash(guestToken) : null,
             checkoutKey,
-            paymentReference: `INVOICE-${randomUUID()}`,
+            paymentReference: input.paymentMethod === 'card' ? `market_${randomUUID()}` : `INVOICE-${randomUUID()}`,
             deliveryAddress: input.address.label,
             latitude: input.address.latitude,
             longitude: input.address.longitude,
@@ -839,12 +923,12 @@ export class GoodsInvoicesService {
           if (input.userId) {
             const conversation = input.conversationId
               ? await tx.conversation.findFirst({
-                  where: {
-                    id: input.conversationId,
-                    buyerUserId: input.userId,
-                    vendorProfileId: profile.id,
-                  },
-                })
+                where: {
+                  id: input.conversationId,
+                  buyerUserId: input.userId,
+                  vendorProfileId: profile.id,
+                },
+              })
               : await existingOrNewThread(tx, input.userId, profile.id, `Invoice ${invoice.number}`);
             if (!conversation)
               throw new ForbiddenException(
@@ -874,16 +958,14 @@ export class GoodsInvoicesService {
               where: { userId: input.userId, id: { in: ids } },
             });
         }
-        return receipt(
-          await tx.commerceOrder.findUniqueOrThrow({
-            where: { id: order.id },
-            include: { invoices: true },
-          }),
-        );
+        return tx.commerceOrder.findUniqueOrThrow({
+          where: { id: order.id },
+          include: { invoices: true },
+        });
       });
       // Not awaited: the confirmation email must never slow or fail checkout.
       void this.confirmationEmails?.queue(created.id);
-      return created;
+      return completeCheckout(created);
     } catch (error) {
       if (
         checkoutKey &&
@@ -898,12 +980,139 @@ export class GoodsInvoicesService {
           existing &&
           (input.userId || existing.guestInvoiceTokenHash === hash(guestToken!))
         )
-          return receipt(existing);
+          return completeCheckout(existing);
       }
       throw error;
     }
   }
+
+
+  async verifyMarketplacePayment(reference: string, access: InvoiceAccess,) {
+
+    const order = await this.prisma.commerceOrder.findUnique({
+      where: { paymentReference: reference },
+      include: {
+        invoices: true,
+        user: {
+          select: { email: true },
+        },
+      },
+    });
+    if (!order) {
+      throw new NotFoundException('Marketplace order not found.');
+    }
+    if (order.userId ? access.userId !== order.userId : !access.guestToken || order.guestInvoiceTokenHash !== hash(access.guestToken)) {
+      throw new NotFoundException('Marketplace order not found.');
+    }
+    if (
+      order.paymentMethod !== 'card' ||
+      !reference.startsWith('market_') ||
+      order.invoices.length === 0
+    ) {
+      throw new BadRequestException('Invalid marketplace payment reference.');
+    }
+
+    const expectedInvoiceTotal = order.invoices.reduce((sum, invoice) => sum + invoice.total, 0,);
+
+    if (order.invoices.every((invoice) => invoice.status === 'PAID')) {
+
+      return {
+        paid: true,
+        orderId: order.id,
+        message: 'Marketplace order has already been paid.',
+      };
+    }
+
+    const payment = await this.platformPaystack(`transaction/verify/${encodeURIComponent(reference)}`,);
+
+    const customer = payment.customer as | { email?: string } | undefined;
+
+    const expectedEmail = (order.user?.email ?? order.guestEmail ?? '').toLowerCase();
+    if (
+      payment.status !== 'success' ||
+      payment.reference !== reference ||
+      payment.currency !== 'NGN' ||
+      payment.amount !== expectedInvoiceTotal * 100 ||
+      !expectedEmail || customer?.email?.toLowerCase() !== expectedEmail
+    ) {
+      throw new BadRequestException('Marketplace payment verification failed.',);
+    }
+    return this.transaction(async (tx) => {
+      await lockOrder(tx, order.id);
+
+      const currentOrder = await tx.commerceOrder.findUniqueOrThrow({
+        where: { id: order.id },
+        include: { invoices: true },
+      });
+
+      if (currentOrder.invoices.every((invoice) => invoice.status === 'PAID')) {
+        return {
+          paid: true,
+          orderId: currentOrder.id,
+          message: 'Marketplace order has already been paid.',
+        };
+      }
+
+      if (
+        currentOrder.invoices.length === 0 ||
+        currentOrder.invoices.reduce((sum, invoice) => sum + invoice.total, 0) !==
+        expectedInvoiceTotal
+      ) {
+        throw new BadRequestException(
+          'Marketplace order can no longer be settled.',
+        );
+      }
+      const paidAt = new Date();
+
+      for (const invoice of currentOrder.invoices) {
+        if (invoice.status === 'PAID') continue;
+
+        await tx.goodsInvoice.update({
+          where: { id: invoice.id },
+          data: {
+            status: 'PAID',
+            paymentIssue: invoice.status === 'VOID' ? 'RECEIVED_AFTER_CANCELLATION' : null,
+            paidAt,
+            receiptNumber: `RCT-${randomUUID().toUpperCase()}`,
+            confirmationReference: reference,
+            confirmedBy: null,
+            paymentMethod: 'card',
+          },
+        });
+
+        await tx.invoiceTransferReport.updateMany({
+          where: {
+            invoiceId: invoice.id,
+            status: 'PENDING',
+          },
+          data: {
+            status: 'ACCEPTED',
+            reviewedAt: paidAt,
+          },
+        });
+
+        await this.event(
+          tx,
+          invoice,
+          'Payment confirmed. Your receipt is available on Whazzonline.',
+          null,
+        );
+      }
+
+      await reconcileInvoicePayments(tx, currentOrder.id);
+
+      return {
+        paid: true,
+        orderId: currentOrder.id,
+        reference,
+        message: 'Marketplace payment confirmed successfully.',
+      };
+    });
+  }
+
+
   async report(
+
     id: string,
     access: InvoiceAccess,
     dto: {
@@ -937,6 +1146,30 @@ export class GoodsInvoicesService {
         throw new BadRequestException(
           'This invoice cannot accept a transfer report.',
         );
+
+      const order = await tx.commerceOrder.findUnique({
+        where: { id: current.orderId },
+        select: {
+          paymentMethod: true,
+          paymentReference: true,
+        },
+      });
+
+      if (
+        order?.paymentMethod === 'card' &&
+        order.paymentReference?.startsWith('market_')
+      ) {
+        throw new BadRequestException(
+          'This invoice belongs to a marketplace card checkout. Complete or verify that payment instead of reporting a bank transfer.',
+        );
+      }
+
+
+
+
+
+
+
       if (current.checkoutReference)
         throw new BadRequestException(
           'Secure payment already started. Verify that payment instead.',
@@ -1054,8 +1287,30 @@ export class GoodsInvoicesService {
       where: { id },
       include: invoiceInclude,
     });
+
     if (!invoice || invoice.vendorId !== vendorId)
       throw new NotFoundException('Invoice not found.');
+
+
+    if (invoice.status !== 'PAID') {
+      const order = await this.prisma.commerceOrder.findUniqueOrThrow({
+        where: { id: invoice.orderId },
+        select: {
+          paymentMethod: true,
+          paymentReference: true,
+        },
+      });
+
+      if (
+        order.paymentMethod === 'card' &&
+        order.paymentReference?.startsWith('market_')
+      ) {
+        throw new BadRequestException(
+          'Marketplace card payments must be verified through WhazzOnline checkout.',
+        );
+      }
+    }
+
     if (invoice.checkoutReference && invoice.status !== 'PAID')
       throw new BadRequestException(
         'Verify the secure payment through Paystack.',
@@ -1199,6 +1454,25 @@ export class GoodsInvoicesService {
         throw new BadRequestException(
           'A secure checkout is in progress. Verify it before cancellation.',
         );
+
+      const order = await tx.commerceOrder.findUnique({
+        where: { id: invoice.orderId },
+        select: {
+          paymentMethod: true,
+          paystackAuthorizationUrl: true,
+        },
+      });
+
+      if (
+        !expired &&
+        order?.paymentMethod === 'card' &&
+        order.paystackAuthorizationUrl
+      ) {
+        throw new BadRequestException(
+          'Marketplace card checkout is in progress. Verify the payment before cancellation.',
+        );
+      }
+
       await tx.goodsInvoice.update({ where: { id }, data: { status: 'VOID' } });
       await reconcileInvoicePayments(tx, invoice.orderId);
       await tx.sellerFulfillment.updateMany({
@@ -1295,6 +1569,37 @@ export class GoodsInvoicesService {
       throw new ServiceUnavailableException(
         'Merchant Paystack account could not process this request. Please try again.',
       );
+    }
+  }
+
+  private async platformPaystack(path: string, body?: object) {
+    const secret = process.env.PAYSTACK_SECRET_KEY;
+
+    if (!secret) {
+      throw new ServiceUnavailableException('Marketplace payment servvice is not configured.',);
+    }
+    try {
+      const response = await fetch(`https://api.paystack.co/${path}`, {
+        method: body ? 'POST' : "GET",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'application/json',
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      const result = (await response.json()) as {
+        status: boolean;
+        data: Record<string, unknown>;
+      };
+
+      if (!response.ok || !result.status) {
+        throw new Error('provider');
+      }
+      return result.data;
+    } catch {
+      throw new ServiceUnavailableException('Marketplace paystack payment could not be processed. Please try again.',);
     }
   }
   async connectionStatus(vendorId: string) {
@@ -1397,12 +1702,12 @@ export class GoodsInvoicesService {
         throw new BadRequestException('Invoice is not open for payment.');
       const connection = current.connectionId
         ? await tx.merchantPaymentConnection.findUnique({
-            where: { id: current.connectionId },
-          })
+          where: { id: current.connectionId },
+        })
         : await tx.merchantPaymentConnection.findFirst({
-            where: { vendorProfileId: invoice.vendorProfileId, enabled: true },
-            orderBy: { createdAt: 'desc' },
-          });
+          where: { vendorProfileId: invoice.vendorProfileId, enabled: true },
+          orderBy: { createdAt: 'desc' },
+        });
       if (!connection)
         throw new BadRequestException(
           'Merchant Paystack account is not connected.',
@@ -1470,9 +1775,9 @@ export class GoodsInvoicesService {
       `transaction/verify/${encodeURIComponent(invoice.checkoutReference)}`,
     );
     const email =
-        invoice.checkoutEmail ??
-        invoice.order.user?.email ??
-        invoice.order.guestEmail,
+      invoice.checkoutEmail ??
+      invoice.order.user?.email ??
+      invoice.order.guestEmail,
       customer = data.customer as { email?: string } | undefined;
     if (
       data.status !== 'success' ||
@@ -1496,15 +1801,15 @@ export class GoodsInvoicesService {
       throw new UnauthorizedException('Invalid payment signature.');
     const invoice = event.data?.reference
       ? await this.prisma.goodsInvoice.findFirst({
-          where: { vendorId, checkoutReference: event.data.reference },
-          include: { connection: true },
-        })
+        where: { vendorId, checkoutReference: event.data.reference },
+        include: { connection: true },
+      })
       : null;
     if (!invoice?.connection) return { received: true };
     const secret = this.decrypt(
-        invoice.connection.encryptedKey,
-        `${invoice.connection.vendorProfileId}:${invoice.connection.id}`,
-      ),
+      invoice.connection.encryptedKey,
+      `${invoice.connection.vendorProfileId}:${invoice.connection.id}`,
+    ),
       expected = createHmac('sha512', secret).update(raw).digest();
     if (!timingSafeEqual(expected, Buffer.from(signature, 'hex')))
       throw new UnauthorizedException('Invalid payment signature.');
@@ -1546,15 +1851,7 @@ export class GoodsInvoicesService {
     const lines = dto.items.map((item) => {
       const p = products.find((p) => p.id === item.productId);
       if (!p) throw new BadRequestException('Select your own active products.');
-      const now = new Date(),
-        price =
-          p.promoPrice &&
-          p.promoStartsAt &&
-          p.promoEndsAt &&
-          p.promoStartsAt <= now &&
-          p.promoEndsAt > now
-            ? p.promoPrice
-            : p.unitPrice;
+      const price = p.unitPrice;
       return {
         productId: p.id,
         vendorId,
@@ -1680,11 +1977,11 @@ export class GoodsInvoicesService {
         guest: recipient.userId
           ? undefined
           : {
-              firstName: names[0],
-              lastName: names.slice(1).join(' '),
-              email: recipient.email ?? '',
-              phone: recipient.phone ?? '',
-            },
+            firstName: names[0],
+            lastName: names.slice(1).join(' '),
+            email: recipient.email ?? '',
+            phone: recipient.phone ?? '',
+          },
         guestAccessToken: dto.guestAccessToken,
         idempotencyKey: key,
         address: { label: dto.deliveryAddress, latitude: 0, longitude: 0 },

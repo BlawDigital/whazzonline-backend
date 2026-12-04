@@ -396,8 +396,8 @@ model VendorProfile {
   landmark               String?
   description            String
   about                  String?
-  storefrontDetails      Json               @default("{}")
-  socialLinks            Json               @default("[]")
+  storefrontDetails      Json    @default("{}")
+  socialLinks            Json    @default("[]")
   representativeName     String?
   representativeRole     String?
   representativeBio      String?
@@ -409,11 +409,14 @@ model VendorProfile {
   bankCode               String?
   bankAccountNumber      String?
   bankAccountName        String?
-  sellerType             String?
-  termsAcceptedAt        DateTime?
-  submittedAt            DateTime?
-  reviewStatus           VendorReviewStatus @default(DRAFT)
-  setupCompleted         Boolean            @default(false)
+  //paystack subaccount feature
+  paystackSubaccountCode String? @unique
+
+  sellerType      String?
+  termsAcceptedAt DateTime?
+  submittedAt     DateTime?
+  reviewStatus    VendorReviewStatus @default(DRAFT)
+  setupCompleted  Boolean            @default(false)
 
   featuredProductId String?
 
@@ -480,9 +483,6 @@ model Product {
   description    String?
   specifications Json              @default("{}")
   unitPrice      Int
-  promoPrice     Int?
-  promoStartsAt  DateTime?
-  promoEndsAt    DateTime?
   quantity       Int
   variants       Json              @default("[]")
   imageUrls      String[]
@@ -498,7 +498,6 @@ model Product {
   @@index([category])
   @@index([brand])
   @@index([createdAt])
-  @@index([promoStartsAt, promoEndsAt])
   @@index([aisleId])
 }
 
@@ -677,8 +676,9 @@ model CommerceOrder {
   completedAt DateTime?
 
   //Payment
-  paymentReference String? @unique
-  paymentStatus    String  @default("pending")
+  paymentReference         String? @unique
+  paystackAuthorizationUrl String?
+  paymentStatus            String  @default("pending")
 
   //make user id optional for guest purchase
   userId String?

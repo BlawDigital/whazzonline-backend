@@ -31,21 +31,6 @@ function sameVariants(left: unknown, right: unknown) {
   return JSON.stringify(sorted(left)) === JSON.stringify(sorted(right));
 }
 
-function activePromoPrice(product: {
-  promoEndsAt: Date | null;
-  promoPrice: number | null;
-  promoStartsAt: Date | null;
-}) {
-  const now = Date.now();
-  return product.promoPrice &&
-    product.promoStartsAt &&
-    product.promoEndsAt &&
-    product.promoStartsAt.getTime() <= now &&
-    product.promoEndsAt.getTime() > now
-    ? product.promoPrice
-    : null;
-}
-
 @Injectable()
 export class CommerceService {
   constructor(
@@ -126,8 +111,8 @@ export class CommerceService {
       buyerConfirmedAt: buyerReceiptDate(order.fulfillments ?? []),
       reviewableVendorIds: order.fulfillments?.length
         ? order.fulfillments
-            .filter((row) => normalizeOrderStatus(row.status) !== 'rejected')
-            .map((row) => row.vendorId)
+          .filter((row) => normalizeOrderStatus(row.status) !== 'rejected')
+          .map((row) => row.vendorId)
         : [...new Set(order.items.map((item) => item.vendorId))],
       createdAt: order.createdAt.toISOString(),
       deliveryAddress: order.deliveryAddress,
@@ -232,8 +217,7 @@ export class CommerceService {
       throw new BadRequestException('The requested quantity is not available.');
     }
 
-    const promoPrice = activePromoPrice(product);
-    const unitPrice = promoPrice ?? product.unitPrice;
+    const unitPrice = product.unitPrice;
     const data = {
       deliveryAddress: dto.deliveryAddress,
       imageUri: variantImage(
@@ -243,7 +227,7 @@ export class CommerceService {
         dto.selectedSize,
       ),
       name: product.name,
-      originalPrice: promoPrice ? product.unitPrice : null,
+      originalPrice: null,
       productId: product.id,
       quantity: nextQuantity,
       selectedColor: dto.selectedColor,
@@ -258,9 +242,9 @@ export class CommerceService {
     };
     const item = existing
       ? await this.prisma.commerceCartItem.update({
-          where: { id: existing.id },
-          data,
-        })
+        where: { id: existing.id },
+        data,
+      })
       : await this.prisma.commerceCartItem.create({ data });
     return this.mapItem(item);
   }
@@ -287,6 +271,12 @@ export class CommerceService {
     });
     if (!result.count) throw new NotFoundException('Cart item not found.');
     return { id };
+  }
+  async verifyMarketplacePayment(userId: string, reference: string) {
+    return this.invoices.verifyMarketplacePayment(reference, { userId });
+  }
+  async verifyGuestMarketplacePayment(reference: string, guestToken: string,) {
+    return this.invoices.verifyMarketplacePayment(reference, { guestToken, });
   }
 
   async checkout(userId: string, dto: CheckoutDto) {
@@ -332,24 +322,24 @@ export class CommerceService {
 
     const selectedItems = requestedItems.length
       ? requestedItems.map((requested) => {
-          const cartItem = cartById.get(requested.cartItemId);
+        const cartItem = cartById.get(requested.cartItemId);
 
-          if (!cartItem) {
-            throw new BadRequestException(
-              'A selected cart item is no longer available.',
-            );
-          }
+        if (!cartItem) {
+          throw new BadRequestException(
+            'A selected cart item is no longer available.',
+          );
+        }
 
-          if (!Number.isInteger(requested.quantity) || requested.quantity < 1) {
-            throw new BadRequestException('Invalid item quantity.');
-          }
+        if (!Number.isInteger(requested.quantity) || requested.quantity < 1) {
+          throw new BadRequestException('Invalid item quantity.');
+        }
 
-          return { cartItem, quantity: requested.quantity };
-        })
+        return { cartItem, quantity: requested.quantity };
+      })
       : cartItems.map((cartItem) => ({
-          cartItem,
-          quantity: cartItem.quantity,
-        }));
+        cartItem,
+        quantity: cartItem.quantity,
+      }));
 
     const orderItems = selectedItems.map(({ cartItem, quantity }) => {
       const product = cartItem.product;
@@ -370,8 +360,6 @@ export class CommerceService {
         );
       }
 
-      const promoPrice = activePromoPrice(product);
-
       return {
         sourceCartItemId: cartItem.id,
         deliveryAddress: dto.address.label,
@@ -382,7 +370,7 @@ export class CommerceService {
           cartItem.selectedSize,
         ),
         name: product.name,
-        originalPrice: promoPrice ? product.unitPrice : null,
+        originalPrice: null,
         productId: product.id,
         quantity,
         selectedColor: cartItem.selectedColor,
@@ -390,7 +378,7 @@ export class CommerceService {
         selectedVariants: cartItem.selectedVariants ?? {},
         sku: productSku(product.id),
         subtitle: cartItem.subtitle || product.category,
-        unitPrice: promoPrice ?? product.unitPrice,
+        unitPrice: product.unitPrice,
         vendorId: product.vendorProfile.userId,
         vendorName: product.vendorProfile.storeName,
       };
@@ -765,8 +753,6 @@ export class CommerceService {
           `${product.name} does not have enough stock.`,
         );
       }
-      const promoPrice = activePromoPrice(product);
-
       return {
         deliveryAddress: dto.address.label,
         imageUri: variantImage(
@@ -776,7 +762,7 @@ export class CommerceService {
           requested.selectedSize,
         ),
         name: product.name,
-        originalPrice: promoPrice ? product.unitPrice : null,
+        originalPrice: null,
         productId: product.id,
         quantity: requested.quantity,
         selectedColor: requested.selectedColor ?? null,
@@ -784,7 +770,7 @@ export class CommerceService {
         selectedVariants: requested.selectedVariants ?? {},
         sku: productSku(product.id),
         subtitle: product.category,
-        unitPrice: promoPrice ?? product.unitPrice,
+        unitPrice: product.unitPrice,
         vendorId: product.vendorProfile.userId,
         vendorName: product.vendorProfile.storeName,
       };

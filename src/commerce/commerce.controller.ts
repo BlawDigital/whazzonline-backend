@@ -1,14 +1,4 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Patch,
-  Post,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
+import {Body,Controller,Delete,Get,Param,Patch,Post,Req,UseGuards,} from '@nestjs/common';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
@@ -19,7 +9,6 @@ import { CreateReturnDto } from './dto/create-return.dto';
 import { CreateTrustReviewDto } from './dto/create-trust-review.dto';
 import { ReportOrderIssueDto } from './dto/report-order-issue.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
-import { GuestCheckoutDto } from './dto/guest-checkout.dto';
 
 @Controller('buyer')
 @UseGuards(JwtAuthGuard)
@@ -104,4 +93,11 @@ export class CommerceController {
   ) {
     return this.commerce.createTrustReview(request.user.sub, dto);
   }
+
+
+  @Post('payments/verify')
+  verifyMarketplacePayment(@Req() request: AuthenticatedRequest, @Body('reference') reference: string,){
+    return this.commerce.verifyMarketplacePayment(request.user.sub, reference);
+  }
+  
 }

@@ -1,21 +1,19 @@
 import { normalizeSpecifications } from '../common/product-options';
 import { Prisma } from 'generated/prisma/client';
-import {
-  legacyProductOffer,
-  legacyPromotionWhere,
-} from './legacy-product-offer';
 import { addMonths } from '../referrals/merchant-billing.service';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  BadGatewayException,
+  ServiceUnavailableException
 } from '@nestjs/common';
 import { PrismaService } from 'prisma/prisma.service';
 
 import { CreateVendorProductDto } from './dto/create-vendor-product.dto';
+import { BulkVendorProductDto } from './dto/bulk-vendor-product.dto';
 import { storeCategories } from './store-categories';
-import { CreateProductOfferDto } from './dto/create-product-offer.dto';
 import {
   CreateDeliveryOfferType,
   CreateOfferDiscountType,
@@ -46,6 +44,39 @@ function normalizeOptionalVariant(value?: string) {
 @Injectable()
 export class VendorsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private async paystackRequest<T>(path:string, method: 'GET' | 'POST' | 'PUT', body?: Record <string, unknown>,): Promise<T>{
+    const secret = process.env.PAYSTACK_SECRET_KEY;
+
+    if(!secret){
+      throw new ServiceUnavailableException('Market place payments are not configured.',);
+    }
+    let response: Response;
+
+    try {
+      response = await fetch(`https://api.paystack.co/${path}`, {
+        method,
+        headers:{
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'applicatiuon/json',
+        },
+        ...(body ? {body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(12000),
+      });
+      
+    } catch {
+      throw new ServiceUnavailableException('Unable to connect to Paystack. Please try again.',);
+    }
+    const result =  (await response.json()) as {
+      status: boolean;
+      message?: string;
+      data?: T;
+    };
+    if(!response.ok || !result.status || !result.data){
+      throw new BadGatewayException(result.message || 'Paystack could not process the result.',);
+    }
+    return result.data;
+  }
 
   private async requireVendorUser(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -385,16 +416,6 @@ export class VendorsService {
     imageUrls: string[],
     videoUrl?: string,
   ) {
-    if (dto.promoPrice !== undefined && dto.promoPrice >= dto.unitPrice) {
-      throw new BadRequestException(
-        'Promo price must be lower than the actual price.',
-      );
-    }
-    if (dto.promoDurationHours !== undefined && dto.promoPrice === undefined) {
-      throw new BadRequestException(
-        'Add a promo price before choosing a duration.',
-      );
-    }
     await this.requireVendorUser(userId);
     const profile = await this.prisma.vendorProfile.findUnique({
       where: { userId },
@@ -454,47 +475,12 @@ export class VendorsService {
         name: dto.name,
         quantity: dto.quantity,
         specifications: normalizeSpecifications(dto.specifications),
+        status: dto.status ?? 'ACTIVE',
         subCategories: dto.subCategories,
         unitPrice: dto.unitPrice,
-        ...(dto.promoPrice !== undefined
-          ? {
-              promoPrice: dto.promoPrice,
-              promoStartsAt: new Date(),
-              promoEndsAt: new Date(
-                Date.now() + (dto.promoDurationHours ?? 24) * 3600000,
-              ),
-            }
-          : {}),
         variants: normalizedVariants,
         vendorProfileId: profile.id,
       },
-    });
-  }
-
-  async createProductOffer(
-    userId: string,
-    productId: string,
-    dto: CreateProductOfferDto,
-  ) {
-    await this.requireVendorUser(userId);
-    const product = await this.prisma.product.findFirst({
-      where: { id: productId, vendorProfile: { userId }, status: 'ACTIVE' },
-      select: { id: true, unitPrice: true },
-    });
-    if (!product) throw new NotFoundException('Product not found.');
-    if (dto.promoPrice >= product.unitPrice) {
-      throw new BadRequestException(
-        'Offer price must be lower than the actual price.',
-      );
-    }
-
-    const promoStartsAt = new Date();
-    const promoEndsAt = new Date(
-      promoStartsAt.getTime() + dto.durationHours * 60 * 60 * 1000,
-    );
-    return this.prisma.product.update({
-      where: { id: product.id },
-      data: { promoEndsAt, promoPrice: dto.promoPrice, promoStartsAt },
     });
   }
 
@@ -517,27 +503,18 @@ export class VendorsService {
       orderBy: { createdAt: 'desc' },
     });
     const now = new Date();
-    const legacy = await this.prisma.product.findMany({
-      where: { vendorProfileId: profile.id, ...legacyPromotionWhere(now) },
-    });
-    return [
-      ...offers.map((offer) => ({
-        ...offer,
-        status:
-          offer.status === 'DRAFT'
-            ? 'DRAFT'
-            : offer.startsAt > now
-              ? 'SCHEDULED'
-              : offer.endsAt <= now
-                ? 'ENDED'
-                : 'ACTIVE',
-        products: offer.products.map(({ product }) => product),
-      })),
-      ...legacy.map((product) => ({
-        ...legacyProductOffer(product),
-        products: [product],
-      })),
-    ];
+    return offers.map((offer) => ({
+      ...offer,
+      status:
+        offer.status === 'DRAFT'
+          ? 'DRAFT'
+          : offer.startsAt > now
+            ? 'SCHEDULED'
+            : offer.endsAt <= now
+              ? 'ENDED'
+              : 'ACTIVE',
+      products: offer.products.map(({ product }) => product),
+    }));
   }
 
   async createOffer(userId: string, dto: CreateOfferDto, draftId?: string) {
@@ -702,13 +679,6 @@ export class VendorsService {
                 throw new BadRequestException(
                   'A selected product already belongs to an offer during this time. Choose a different time or product.',
                 );
-              if (
-                isDiscount &&
-                products.some((p) => p.promoEndsAt && p.promoEndsAt > now)
-              )
-                throw new BadRequestException(
-                  'A selected product has an existing promotion. Wait until it ends before creating another discount.',
-                );
             }
             const data = {
               applicableLocations:
@@ -771,20 +741,6 @@ export class VendorsService {
                   },
                   include: { products: { include: { product: true } } },
                 }));
-            await Promise.all(
-              promoPrices.map(({ id, price }) =>
-                price === null || dto.stockLimit || dto.minimumOrderValue
-                  ? Promise.resolve()
-                  : transaction.product.update({
-                      where: { id },
-                      data: {
-                        promoEndsAt: endsAt,
-                        promoPrice: price,
-                        promoStartsAt: startsAt,
-                      },
-                    }),
-              ),
-            );
             return {
               ...offer,
               products: offer.products.map(({ product }) => product),
@@ -837,16 +793,6 @@ export class VendorsService {
     const product = await this.requireOwnedProduct(userId, productId);
     if (product.status === 'DELETED')
       throw new BadRequestException('Deleted products cannot be edited.');
-    if (
-      dto.unitPrice !== undefined &&
-      product.promoPrice &&
-      product.promoEndsAt &&
-      product.promoEndsAt > new Date() &&
-      dto.unitPrice <= product.promoPrice
-    )
-      throw new BadRequestException(
-        'Actual price must be higher than the active promo price.',
-      );
     const variants = dto.variants?.map((v) => {
       const options = normalizeSpecifications(v.options ?? {});
       if (
@@ -895,6 +841,52 @@ export class VendorsService {
       where: { id: productId },
       data: { ...fields, ...(variants ? { variants } : {}) },
     });
+  }
+
+  async bulkUpdateProducts(userId: string, dto: BulkVendorProductDto) {
+    await this.requireVendorUser(userId);
+    const profile = await this.prisma.vendorProfile.findUnique({
+      where: { userId },
+      select: { id: true, setupCompleted: true },
+    });
+    if (!profile) throw new NotFoundException('Vendor profile not found.');
+
+    const productIds = [...new Set(dto.productIds)];
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: productIds }, vendorProfileId: profile.id },
+      select: { id: true, status: true },
+    });
+    if (products.length !== productIds.length)
+      throw new NotFoundException('One or more products were not found.');
+    if (
+      dto.action !== 'DELETE' &&
+      products.some((product) => product.status === 'DELETED')
+    )
+      throw new BadRequestException('Deleted products cannot be updated.');
+    if (dto.action === 'PUBLISH' && !profile.setupCompleted)
+      throw new BadRequestException(
+        'Complete store setup before publishing a product.',
+      );
+
+    const data =
+      dto.action === 'PUBLISH'
+        ? { status: 'ACTIVE' as const }
+        : dto.action === 'UNPUBLISH'
+          ? { status: 'ARCHIVED' as const }
+          : dto.action === 'DRAFT'
+            ? { status: 'DRAFT' as const }
+            : dto.action === 'DELETE'
+              ? { status: 'DELETED' as const }
+              : {
+                  category: dto.category!,
+                  mainCategory: dto.mainCategory ?? dto.category!,
+                  subCategories: [dto.category!],
+                };
+    await this.prisma.product.updateMany({
+      where: { id: { in: productIds }, vendorProfileId: profile.id },
+      data,
+    });
+    return { ids: productIds, action: dto.action };
   }
 
   async archiveProduct(userId: string, productId: string) {
@@ -1058,30 +1050,86 @@ export class VendorsService {
     return updated;
   }
 
-  async saveBank(userId: string, dto: SaveVendorBankDto) {
+  // async saveBank(userId: string, dto: SaveVendorBankDto) {
+  //   await this.requireVendorUser(userId);
+  //   const existing = await this.prisma.vendorProfile.findUnique({
+  //     where: { userId },
+  //   });
+  //   if (!existing) {
+  //     throw new NotFoundException(
+  //       'Save the vendor profile before adding payout details.',
+  //     );
+  //   }
+  //   return this.prisma.vendorProfile.update({
+  //     where: { userId },
+  //     data: {
+  //       bankAccountName: dto.accountName,
+  //       bankAccountNumber: dto.accountNumber,
+  //       bankCode: dto.bankCode,
+  //       bankName: dto.bankName,
+  //       reviewStatus: 'DRAFT',
+  //       setupCompleted: false,
+  //       submittedAt: null,
+  //       termsAcceptedAt: null,
+  //     },
+  //   });
+  // }
+
+
+  async saveBank(userId: string, dto: SaveVendorBankDto){
     await this.requireVendorUser(userId);
+
+
     const existing = await this.prisma.vendorProfile.findUnique({
-      where: { userId },
+      where:{userId},
     });
-    if (!existing) {
-      throw new NotFoundException(
-        'Save the vendor profile before adding payout details.',
-      );
+
+    if(!existing){
+      throw new NotFoundException('Save the vendor profilew before adding payment details.',);
     }
-    return this.prisma.vendorProfile.update({
-      where: { userId },
-      data: {
-        bankAccountName: dto.accountName,
-        bankAccountNumber: dto.accountNumber,
-        bankCode: dto.bankCode,
-        bankName: dto.bankName,
-        reviewStatus: 'DRAFT',
-        setupCompleted: false,
-        submittedAt: null,
-        termsAcceptedAt: null,
-      },
-    });
-  }
+    const account = await this.paystackRequest<{account_name: string; account_number: string}>(
+      `bank/resolve?account_number=${encodeURIComponent(dto.accountNumber)}&bank_code=${encodeURIComponent(dto.bankCode)}`,
+    'GET',
+    );
+    const subaccount = existing.paystackSubaccountCode ? await this.paystackRequest<{subaccount_code: string}>(
+
+
+     `subaccount/${encodeURIComponent(existing.paystackSubaccountCode)}`,
+        'PUT',
+        {
+          business_name: existing.storeName,
+          settlement_bank: dto.bankCode,
+          account_number: dto.accountNumber,
+          percentage_charge: 0,
+        },
+      )
+    : await this.paystackRequest<{ subaccount_code: string }>(
+        'subaccount',
+        'POST',
+        {
+          business_name: existing.storeName,
+          settlement_bank: dto.bankCode,
+          account_number: dto.accountNumber,
+          percentage_charge: 0,
+        },
+      );
+
+  return this.prisma.vendorProfile.update({
+    where: { userId },
+    data: {
+      bankAccountName: account.account_name,
+      bankAccountNumber: dto.accountNumber,
+      bankCode: dto.bankCode,
+      bankName: dto.bankName,
+      paystackSubaccountCode: subaccount.subaccount_code,
+      reviewStatus: 'DRAFT',
+      setupCompleted: false,
+      submittedAt: null,
+      termsAcceptedAt: null,
+    },
+  });
+}
+
 
   async submitProfile(userId: string, dto: SubmitVendorProfileDto) {
     const user = await this.requireVendorUser(userId);
