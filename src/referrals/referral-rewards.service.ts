@@ -35,6 +35,32 @@ export type EligibilityInput = {
   earlierDeliveredOrders: number;
 };
 
+export type ReferralIdentity = {
+  email?: string | null;
+  phone?: string | null;
+};
+
+export function detectSuspiciousReferral(
+  referrer: ReferralIdentity,
+  referee: ReferralIdentity,
+) {
+  const signals: string[] = [];
+  const normalizePhone = (phone?: string | null) => {
+    const digits = phone?.replace(/\D/g, '') || '';
+    return digits.replace(/^234(?=\d{10}$)/, '0') || null;
+  };
+  const referrerEmail = referrer.email?.trim().toLowerCase();
+  const refereeEmail = referee.email?.trim().toLowerCase();
+  const referrerPhone = normalizePhone(referrer.phone);
+  const refereePhone = normalizePhone(referee.phone);
+
+  if (referrerEmail && refereeEmail && referrerEmail === refereeEmail)
+    signals.push('Referrer and referee share an email address.');
+  if (referrerPhone && refereePhone && referrerPhone === refereePhone)
+    signals.push('Referrer and referee share a phone number.');
+  return signals;
+}
+
 /** Pure rule evaluation, so the rules stay easy to test and to configure. */
 export function evaluateEligibility(
   input: EligibilityInput,
@@ -175,13 +201,19 @@ export class ReferralRewardsService implements OnModuleInit, OnModuleDestroy {
     const referral = await this.prisma.referral.findUnique({
       where: { refereeUserId: order.userId },
       include: {
-        referee: { select: { registrationType: true } },
-        referrer: { select: { isActive: true } },
+        referee: {
+          select: { registrationType: true, email: true, phone: true },
+        },
+        referrer: {
+          select: { isActive: true, email: true, phone: true },
+        },
       },
     });
     // Merchant referrals are rewarded through subscription payments instead.
     if (!referral || referral.referee?.registrationType !== 'BUYER')
       return null;
+
+    if (referral.flaggedAt && !referral.reviewedAt) return null;
 
     if (referral.status !== 'PENDING') {
       await this.audit(referral.id, 'DUPLICATE_QUALIFICATION_IGNORED', {
@@ -237,12 +269,46 @@ export class ReferralRewardsService implements OnModuleInit, OnModuleDestroy {
       return { status: 'INELIGIBLE' as const };
     }
 
+    const riskSignals = detectSuspiciousReferral(
+      referral.referrer,
+      referral.referee,
+    );
+    if (riskSignals.length && !referral.reviewedAt) {
+      const flaggedAt = new Date();
+      const flagReason = riskSignals.join(' ');
+      const flagged = await this.prisma.referral.updateMany({
+        where: {
+          id: referral.id,
+          status: 'PENDING',
+          flaggedAt: null,
+          reviewedAt: null,
+        },
+        data: { flaggedAt, flagReason, qualifyingOrderId: orderId },
+      });
+      if (!flagged.count) return null;
+      await this.audit(referral.id, 'FLAGGED_FOR_REVIEW', {
+        orderId,
+        signals: riskSignals,
+      });
+      await recordReferralEvent(this.prisma, {
+        referrerUserId: referral.referrerUserId,
+        referralId: referral.id,
+        type: 'FLAGGED',
+        metadata: { orderId, signals: riskSignals },
+      });
+      return { status: 'FLAGGED' as const };
+    }
+
     let payoutId: string;
     try {
       payoutId = await this.prisma.$transaction(async (tx) => {
         // Claim the PENDING -> QUALIFIED transition once; repeats see count 0.
         const claimed = await tx.referral.updateMany({
-          where: { id: referral.id, status: 'PENDING' },
+          where: {
+            id: referral.id,
+            status: 'PENDING',
+            OR: [{ flaggedAt: null }, { reviewedAt: { not: null } }],
+          },
           data: {
             status: 'QUALIFIED',
             qualifiedAt: new Date(),

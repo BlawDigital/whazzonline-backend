@@ -7,6 +7,8 @@ import {
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from 'prisma/prisma.service';
 import { Prisma } from 'generated/prisma/client';
+import { detectSuspiciousReferral } from './referral-rewards.service';
+import { recordReferralEvent } from './referral-events';
 
 // To be edited layter: merchant plan, NGN 5,000 per calendar month.
 export const merchantPlan = {
@@ -32,6 +34,155 @@ export function earnsReward(period: number) {
 @Injectable()
 export class MerchantBillingService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async releaseApprovedReferralRewards(referralId: string) {
+    const referral = await this.prisma.referral.findUnique({
+      where: { id: referralId },
+      include: {
+        referrer: { select: { isActive: true, isVerified: true } },
+        referee: {
+          include: {
+            vendorProfile: true,
+            merchantSubscription: {
+              include: {
+                payments: {
+                  where: { paidAt: { not: null } },
+                  include: { reward: true },
+                  orderBy: { period: 'asc' },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (
+      !referral?.reviewedAt ||
+      ['INELIGIBLE', 'VOIDED'].includes(referral.status) ||
+      !referral.referrer.isActive ||
+      !referral.referrer.isVerified ||
+      !referral.referee?.isActive ||
+      !referral.referee.isVerified ||
+      !referral.referee.vendorProfile?.setupCompleted
+    )
+      return { released: 0 };
+
+    let released = 0;
+    const payments = referral.referee.merchantSubscription?.payments ?? [];
+    for (const payment of payments) {
+      if (!earnsReward(payment.period) || payment.reward) continue;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const didRelease = await this.prisma.$transaction(
+            async (tx) => {
+              const currentReferral = await tx.referral.findUnique({
+                where: { id: referralId },
+                select: {
+                  referrerUserId: true,
+                  refereeUserId: true,
+                  refereeName: true,
+                  status: true,
+                  reviewedAt: true,
+                  completedAt: true,
+                },
+              });
+              if (
+                !currentReferral?.reviewedAt ||
+                ['INELIGIBLE', 'VOIDED'].includes(currentReferral.status)
+              )
+                return false;
+              const currentPayment = await tx.subscriptionPayment.findUnique({
+                where: { id: payment.id },
+                include: { reward: true },
+              });
+              if (!currentPayment?.paidAt || currentPayment.reward)
+                return false;
+
+              const wallet = await tx.wallet.upsert({
+                where: { userId: currentReferral.referrerUserId },
+                create: {
+                  userId: currentReferral.referrerUserId,
+                  availableBalance: currentPayment.amount,
+                  referralBonus: currentPayment.amount,
+                },
+                update: {
+                  availableBalance: { increment: currentPayment.amount },
+                  referralBonus: { increment: currentPayment.amount },
+                },
+              });
+              const transaction = await tx.walletTransaction.create({
+                data: {
+                  walletId: wallet.id,
+                  amount: currentPayment.amount,
+                  description: `Referral Bonus - ${currentReferral.refereeName}`,
+                  reference: `merchant-referral:${referralId}:payment:${payment.id}`,
+                  type: 'REFERRAL_BONUS',
+                  status: 'COMPLETED',
+                },
+              });
+              await tx.referralReward.create({
+                data: {
+                  referralId,
+                  paymentId: payment.id,
+                  transactionId: transaction.id,
+                  amount: currentPayment.amount,
+                },
+              });
+              await tx.referral.update({
+                where: { id: referralId },
+                data: {
+                  status: 'COMPLETED',
+                  completedAt:
+                    currentReferral.completedAt ?? currentPayment.paidAt,
+                  rewardAmount: { increment: currentPayment.amount },
+                },
+              });
+              await tx.referralAuditLog.create({
+                data: {
+                  referralId,
+                  event: 'HELD_REWARD_RELEASED_AFTER_REVIEW',
+                  details: {
+                    paymentId: payment.id,
+                    period: payment.period,
+                    amount: currentPayment.amount,
+                  },
+                },
+              });
+              await recordReferralEvent(tx, {
+                referrerUserId: currentReferral.referrerUserId,
+                referralId,
+                type: 'REWARDED',
+                metadata: {
+                  paymentId: payment.id,
+                  amount: currentPayment.amount,
+                  manualReview: true,
+                },
+              });
+              return true;
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          );
+          if (didRelease) released++;
+          break;
+        } catch (error) {
+          if (
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === 'P2034' &&
+            attempt < 2
+          )
+            continue;
+          if (
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === 'P2002'
+          )
+            break;
+          throw error;
+        }
+      }
+    }
+    return { released };
+  }
+
   private async provider(path: string, body?: object) {
     const secret = process.env.PAYSTACK_SECRET_KEY;
     if (!secret)
@@ -230,10 +381,48 @@ export class MerchantBillingService {
               !user?.isActive ||
               !user.isVerified ||
               !user.vendorProfile?.setupCompleted ||
+              ['INELIGIBLE', 'VOIDED'].includes(referral.status) ||
+              (referral.flaggedAt && !referral.reviewedAt) ||
               !referral.referrer.isActive ||
               !referral.referrer.isVerified
             )
               return;
+            const riskSignals = detectSuspiciousReferral(
+              referral.referrer,
+              user,
+            );
+            if (riskSignals.length && !referral.reviewedAt) {
+              const flagReason = riskSignals.join(' ');
+              const flagged = await tx.referral.updateMany({
+                where: {
+                  id: referral.id,
+                  status: { in: ['PENDING', 'COMPLETED'] },
+                  flaggedAt: null,
+                  reviewedAt: null,
+                },
+                data: { flaggedAt: paidAt, flagReason },
+              });
+              if (flagged.count) {
+                await tx.referralAuditLog.create({
+                  data: {
+                    referralId: referral.id,
+                    event: 'FLAGGED_FOR_REVIEW',
+                    details: {
+                      paymentId: payment.id,
+                      period: payment.period,
+                      signals: riskSignals,
+                    },
+                  },
+                });
+                await recordReferralEvent(tx, {
+                  referrerUserId: referral.referrerUserId,
+                  referralId: referral.id,
+                  type: 'FLAGGED',
+                  metadata: { paymentId: payment.id, signals: riskSignals },
+                });
+              }
+              return;
+            }
             const wallet = await tx.wallet.upsert({
               where: { userId: referral.referrerUserId },
               create: {
