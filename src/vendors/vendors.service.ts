@@ -29,6 +29,13 @@ import { removeVendorUploadUrl } from './vendor-upload.config';
 import { vendorFinanceConfig } from './vendor-finance.config';
 
 const SIZE_VARIANTS = new Set(['xs', 's', 'm', 'l', 'xl', 'xxl']);
+const PAYSTACK_BANK_PAGE_SIZE = 100;
+const PAYSTACK_BANK_CACHE_TTL_MS = 60 * 60 * 1000;
+
+type PayoutBank = {
+  code: string;
+  name: string;
+};
 
 function normalizeVariantType(value: string) {
   const normalized = value.trim().replace(/\s+/g, ' ');
@@ -43,6 +50,11 @@ function normalizeOptionalVariant(value?: string) {
 
 @Injectable()
 export class VendorsService {
+  private payoutBankCache?: {
+    expiresAt: number;
+    banks: PayoutBank[];
+  };
+
   constructor(private readonly prisma: PrismaService) {}
 
   private async paystackRequest<T>(path:string, method: 'GET' | 'POST' | 'PUT', body?: Record <string, unknown>,): Promise<T>{
@@ -58,7 +70,7 @@ export class VendorsService {
         method,
         headers:{
           Authorization: `Bearer ${secret}`,
-          'Content-Type': 'applicatiuon/json',
+          'Content-Type': 'application/json',
         },
         ...(body ? {body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(12000),
@@ -76,6 +88,44 @@ export class VendorsService {
       throw new BadGatewayException(result.message || 'Paystack could not process the result.',);
     }
     return result.data;
+  }
+
+  async payoutBanks(): Promise<PayoutBank[]> {
+    if (this.payoutBankCache && this.payoutBankCache.expiresAt > Date.now()) {
+      return this.payoutBankCache.banks;
+    }
+
+    const banks: PayoutBank[] = [];
+    for (let page = 1; page <= 10; page += 1) {
+      const bankPage = await this.paystackRequest<
+        Array<{ active?: boolean; code?: string; name?: string }>
+      >(`bank?country=nigeria&perPage=${PAYSTACK_BANK_PAGE_SIZE}&page=${page}`, 'GET');
+      const validBanks = bankPage.filter(
+        (bank): bank is { active?: boolean; code: string; name: string } =>
+          bank.active !== false &&
+          typeof bank.code === 'string' &&
+          typeof bank.name === 'string' &&
+          bank.code.length > 0 &&
+          bank.name.length > 0,
+      );
+      banks.push(...validBanks.map(({ code, name }) => ({ code, name })));
+      if (bankPage.length < PAYSTACK_BANK_PAGE_SIZE) break;
+    }
+
+    const uniqueBanks = Array.from(
+      new Map(banks.map((bank) => [bank.code, bank])).values(),
+    ).sort((a, b) => a.name.localeCompare(b.name));
+    if (!uniqueBanks.length) {
+      throw new ServiceUnavailableException(
+        'Payout banks are temporarily unavailable. Please try again.',
+      );
+    }
+
+    this.payoutBankCache = {
+      banks: uniqueBanks,
+      expiresAt: Date.now() + PAYSTACK_BANK_CACHE_TTL_MS,
+    };
+    return uniqueBanks;
   }
 
   private async requireVendorUser(userId: string) {
@@ -427,7 +477,7 @@ export class VendorsService {
         'Complete your vendor setup before adding products.',
       );
     }
-    const normalizedVariants = dto.variants.map((variant) => {
+    const normalizedVariants = (dto.variants ?? []).map((variant) => {
       const color = normalizeOptionalVariant(variant.color);
       const size = normalizeOptionalVariant(variant.size);
       const type = normalizeOptionalVariant(variant.type);
@@ -474,9 +524,9 @@ export class VendorsService {
         condition: dto.condition,
         name: dto.name,
         quantity: dto.quantity,
-        specifications: normalizeSpecifications(dto.specifications),
+        specifications: normalizeSpecifications(dto.specifications ?? {}),
         status: dto.status ?? 'ACTIVE',
-        subCategories: dto.subCategories,
+        subCategories: dto.subCategories ?? [],
         unitPrice: dto.unitPrice,
         variants: normalizedVariants,
         vendorProfileId: profile.id,
@@ -1085,12 +1135,34 @@ export class VendorsService {
     });
 
     if(!existing){
-      throw new NotFoundException('Save the vendor profilew before adding payment details.',);
+      throw new NotFoundException('Save the vendor profile before adding payment details.',);
     }
-    const account = await this.paystackRequest<{account_name: string; account_number: string}>(
-      `bank/resolve?account_number=${encodeURIComponent(dto.accountNumber)}&bank_code=${encodeURIComponent(dto.bankCode)}`,
-    'GET',
+    const bank = (await this.payoutBanks()).find(
+      (candidate) => candidate.code === dto.bankCode,
     );
+    if (!bank) {
+      throw new BadRequestException(
+        'That bank is not currently available for payouts. Choose a bank from the list and try again.',
+      );
+    }
+
+    let account: { account_name: string; account_number: string };
+    try {
+      account = await this.paystackRequest<{
+        account_name: string;
+        account_number: string;
+      }>(
+        `bank/resolve?account_number=${encodeURIComponent(dto.accountNumber)}&bank_code=${encodeURIComponent(bank.code)}`,
+        'GET',
+      );
+    } catch (error) {
+      if (error instanceof BadGatewayException) {
+        throw new BadRequestException(
+          'We could not verify that account number with the selected bank. Check both details and try again.',
+        );
+      }
+      throw error;
+    }
     const subaccount = existing.paystackSubaccountCode ? await this.paystackRequest<{subaccount_code: string}>(
 
 
@@ -1098,7 +1170,7 @@ export class VendorsService {
         'PUT',
         {
           business_name: existing.storeName,
-          settlement_bank: dto.bankCode,
+          settlement_bank: bank.code,
           account_number: dto.accountNumber,
           percentage_charge: 0,
         },
@@ -1108,7 +1180,7 @@ export class VendorsService {
         'POST',
         {
           business_name: existing.storeName,
-          settlement_bank: dto.bankCode,
+          settlement_bank: bank.code,
           account_number: dto.accountNumber,
           percentage_charge: 0,
         },
@@ -1119,8 +1191,8 @@ export class VendorsService {
     data: {
       bankAccountName: account.account_name,
       bankAccountNumber: dto.accountNumber,
-      bankCode: dto.bankCode,
-      bankName: dto.bankName,
+      bankCode: bank.code,
+      bankName: bank.name,
       paystackSubaccountCode: subaccount.subaccount_code,
       reviewStatus: 'DRAFT',
       setupCompleted: false,
