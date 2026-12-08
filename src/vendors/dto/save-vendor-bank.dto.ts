@@ -1,11 +1,6 @@
 import { IsNotEmpty, IsString, Matches, MaxLength } from 'class-validator';
 
-export class SaveVendorBankDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(120)
-  bankName!: string;
-
+export class ResolveVendorBankDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(20)
@@ -16,6 +11,14 @@ export class SaveVendorBankDto {
     message: 'Account number must contain exactly 10 digits.',
   })
   accountNumber!: string;
+
+}
+
+export class SaveVendorBankDto extends ResolveVendorBankDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  bankName!: string;
 
   @IsString()
   @IsNotEmpty()

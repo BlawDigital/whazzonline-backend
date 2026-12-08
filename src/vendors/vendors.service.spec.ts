@@ -299,13 +299,6 @@ describe('VendorsService', () => {
           status: true,
         }),
         ok: true,
-      } as Response)
-      .mockResolvedValueOnce({
-        json: async () => ({
-          data: { subaccount_code: 'ACCT_test' },
-          status: true,
-        }),
-        ok: true,
       } as Response);
     const previousSecret = process.env.PAYSTACK_SECRET_KEY;
     process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
@@ -317,8 +310,9 @@ describe('VendorsService', () => {
         bankCode: '058',
         bankName: 'Incorrect client-side name',
       });
-      expect(fetchMock).toHaveBeenLastCalledWith(
-        'https://api.paystack.co/subaccount',
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://api.paystack.co/bank/resolve?account_number=0123456789&bank_code=058',
         expect.objectContaining({
           headers: expect.objectContaining({
             'Content-Type': 'application/json',
@@ -337,7 +331,7 @@ describe('VendorsService', () => {
         bankAccountNumber: '0123456789',
         bankCode: '058',
         bankName: 'Guaranty Trust Bank',
-        paystackSubaccountCode: 'ACCT_test',
+        paystackSubaccountCode: null,
         reviewStatus: 'DRAFT',
         setupCompleted: false,
         submittedAt: null,
