@@ -87,6 +87,11 @@ export class ReferralsService {
     const payments = user?.merchantSubscription?.payments ?? [];
     const credited = referral.rewards.length > 0,
       legacy = !user;
+    const nextRewardPayment =
+      payments.length < 4
+        ? 4
+        : 4 + 13 * (Math.floor((payments.length - 4) / 13) + 1);
+    const paymentsTowardNextReward = Math.max(0, payments.length - (nextRewardPayment - 13));
     const milestone = (
       id: string,
       label: string,
@@ -186,10 +191,7 @@ export class ReferralsService {
       rewardAmount: referral.rewardAmount,
       legacy,
       paidPayments: payments.length,
-      nextRewardPayment:
-        payments.length < 4
-          ? 4
-          : 4 + 13 * (Math.floor((payments.length - 4) / 13) + 1),
+      nextRewardPayment,
       vendor: {
         id: user?.id ?? null,
         name: profile?.storeName ?? referral.refereeName,
@@ -227,7 +229,9 @@ export class ReferralsService {
           null,
           credited,
           credited
-            ? '12 further standard payments before the next reward.'
+            ? legacy
+              ? '12 further standard payments before the next reward.'
+              : `${paymentsTowardNextReward} of 12 standard payments before the next reward payment.`
             : undefined,
         ),
       ],
