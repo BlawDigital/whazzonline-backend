@@ -988,6 +988,11 @@ export class VendorsService {
       throw new BadRequestException(
         'A named CEO or authorized representative is required.',
       );
+    const storeName = dto.storeName?.trim();
+    if (storeName !== undefined && (storeName.length < 3 || storeName.length > 32))
+      throw new BadRequestException(
+        'Business name must be between 3 and 32 characters.',
+      );
     if (dto.featuredProductId) {
       const product = await this.prisma.product.findFirst({
         where: {
@@ -1005,6 +1010,7 @@ export class VendorsService {
       where: { userId },
       data: {
         ...dto,
+        ...(storeName !== undefined ? { storeName } : {}),
         storefrontDetails: dto.storefrontDetails
           ? {
             ...dto.storefrontDetails,
@@ -1025,11 +1031,17 @@ export class VendorsService {
 
   async saveProfile(userId: string, dto: SaveVendorProfileDto) {
     await this.requireVendorUser(userId);
+    const storeName = dto.storeName.trim();
+    if (storeName.length < 3 || storeName.length > 32)
+      throw new BadRequestException(
+        'Business name must be between 3 and 32 characters.',
+      );
     return this.prisma.vendorProfile.upsert({
       where: { userId },
-      create: { ...dto, userId },
+      create: { ...dto, storeName, userId },
       update: {
         ...dto,
+        storeName,
         reviewStatus: 'DRAFT',
         setupCompleted: false,
         submittedAt: null,

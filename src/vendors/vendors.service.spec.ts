@@ -183,6 +183,27 @@ describe('VendorsService', () => {
       subCategory: 'Clothing',
     });
 
+    it.each(['AB', 'A'.repeat(33), '   '])(
+      'rejects a business name outside 3–32 characters: %s',
+      async (storeName) => {
+        prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
+
+        await expect(
+          service.saveProfile('vendor-id', {
+            address: '1 Market Road',
+            category: 'Fashion & Accessories',
+            city: 'Ikeja',
+            description: 'Clothing and shoes',
+            lga: 'Ikeja',
+            state: 'Lagos',
+            storeName,
+            subCategory: 'Clothing',
+          }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(prisma.vendorProfile.upsert).not.toHaveBeenCalled();
+      },
+    );
+
     expect(prisma.vendorProfile.upsert).toHaveBeenCalledWith({
       create: {
         address: '1 Market Road',
