@@ -618,6 +618,7 @@ export class GoodsInvoicesService {
         id: string;
         number: string;
         vendorId: string;
+        subtotal:number;
         total: number;
         status: string;
       }[];
@@ -665,7 +666,9 @@ export class GoodsInvoicesService {
 
         return {
           subaccount: profile.paystackSubaccountCode,
-          share: invoice.total * 100,
+          // share: invoice.total * 100,
+          share: invoice.subtotal * 100,
+
         };
       });
 
