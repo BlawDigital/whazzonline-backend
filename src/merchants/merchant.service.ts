@@ -101,6 +101,7 @@ export class MerchantService {
     ];
     const storyCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const where = {
+      scrollStatus: "LIVE",
       OR: [{ kind: { not: 'STORY' } }, { createdAt: { gt: storyCutoff } }],
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.savedOnly === 'true' ? { merchantId: { in: saved } } : {}),
@@ -221,8 +222,7 @@ export class MerchantService {
     const profile = await this.merchant(userId, true);
     if (profile.user.registrationType !== 'SELLER' && !this.isBusiness(profile))
       throw new ForbiddenException('A merchant account is required.');
-    if (dto.kind === 'SCROLL' && !this.isBusiness(profile))
-      throw new ForbiddenException('SCROLL is available to business accounts.');
+
     if (!profile.setupCompleted)
       throw new BadRequestException('Complete your merchant profile first.');
     if (!file) throw new BadRequestException('Add a media file.');
@@ -232,13 +232,17 @@ export class MerchantService {
       throw new BadRequestException('Content cannot contain only spaces.');
     if (musicFile && dto.kind !== 'STORY')
       throw new BadRequestException('Music can only be added to Stories.');
-    const media = await uploadMerchantMedia(file);
+    const scroll = dto.kind === 'SCROLL';
+    const ids = scroll ? [...new Set(dto.productIds?.split(',') ?? [])] : [];
+    if(scroll && (!ids.length || ids.length>10 || await this.prisma.product.count({where:{id:{in:ids},vendorProfileId:profile.id,status:'ACTIVE',quantity:{gt:0}}})!==ids.length)) throw new BadRequestException('Tag one to ten available products from your store.');
+    const media = await uploadMerchantMedia(file,scroll ? {start:dto.start ?? 0, duration:dto.duration ?? 60, cover:dto.cover ?? 0}:undefined);
     let music: Awaited<ReturnType<typeof uploadStoryMusic>> | undefined;
     try {
       if (musicFile) music = await uploadStoryMusic(musicFile);
       return await this.prisma.merchantContent.create({
         data: {
           merchantId: profile.id,
+          ...(scroll ? {products:{connect:ids.map(id=>({id}))},coverUrl:media.coverUrl,scrollStatus:profile.reviewStatus==='APPROVED'?'LIVE':'PENDING'}:{}),
           kind: dto.kind,
           topic: dto.topic ?? 'UPDATE',
           title: dto.title.trim(),
@@ -277,6 +281,7 @@ export class MerchantService {
     if (content.merchant.userId !== userId)
       throw new ForbiddenException('You can only update your own content.');
     await this.merchant(userId, true);
+    if(content.kind==='SCROLL') throw new BadRequestException('Publish a new Scroll to replace this video.');
     if (dto.title !== undefined && dto.title.trim().length < 2)
       throw new BadRequestException(
         'Add a title with at least two characters.',
@@ -431,12 +436,12 @@ export class MerchantService {
       }),
       this.prisma.merchantContent.findMany({
         where: {
+          AND:[{OR:[{scrollStatus:'LIVE',merchant:{contacts:{some:{userId}}}},{kind:'SCROLL',merchant:{userId},reviewedAt:{not:null}}]}],
           OR: [
             { kind: { not: 'STORY' } },
             { createdAt: { gt: new Date(Date.now() - 86400000) } },
           ],
           merchant: {
-            contacts: { some: { userId } },
             setupCompleted: true,
             user: { isActive: true },
           },
@@ -446,6 +451,7 @@ export class MerchantService {
           title: true,
           kind: true,
           topic: true,
+          reviewedAt:true,scrollStatus:true,
           createdAt: true,
           merchant: { select: { storeName: true, userId: true } },
         },
@@ -510,8 +516,8 @@ export class MerchantService {
         category: post.topic === 'OFFER' ? 'promotions' : 'system',
         type: post.kind.toLowerCase(),
         title: `${post.merchant.storeName} · ${post.kind === 'STORY' ? 'Story' : 'SCROLL'}`,
-        body: post.title,
-        createdAt: post.createdAt.toISOString(),
+        body: post.reviewedAt && post.merchant.userId===userId ? (post.scrollStatus==='LIVE'?'Your Scroll is approved and live.':'Your Scroll was declined.') : post.title,
+        createdAt: (post.reviewedAt ?? post.createdAt).toISOString(),
         orderId: undefined as string | undefined,
         merchantId: post.merchant.userId,
         read: false,

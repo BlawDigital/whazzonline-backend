@@ -27,7 +27,7 @@ describe('merchant persistence and permissions', () => {
       update: jest.fn(),
     },
     vendorCategory: { findFirst: jest.fn(), create: jest.fn() },
-    product: { findFirst: jest.fn(), update: jest.fn() },
+    product: { count:jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     commerceOrderItem: { findFirst: jest.fn() },
     productReview: { upsert: jest.fn() },
   };
@@ -149,7 +149,7 @@ describe('merchant persistence and permissions', () => {
         { title: 'New title' },
         {} as Express.Multer.File,
       ),
-    ).rejects.toThrow(ForbiddenException);
+    ).rejects.toThrow('Add a media file');
     expect(uploadMerchantMedia).not.toHaveBeenCalled();
     expect(prisma.merchantContent.update).not.toHaveBeenCalled();
   });
@@ -264,7 +264,7 @@ describe('merchant persistence and permissions', () => {
     );
   });
 
-  it('allows all business accounts to create SCROLL but denies vendors before upload', async () => {
+  it('accepts sellers and businesses before checking the video', async () => {
     prisma.vendorProfile.findUnique.mockResolvedValue({
       ...merchant,
       user: { registrationType: 'SELLER', role: 'VENDOR', isActive: true },
@@ -306,14 +306,14 @@ describe('merchant persistence and permissions', () => {
       publicId: 'media-id',
       resourceType: 'video',
     });
-    prisma.merchantContent.create.mockResolvedValue({ id: 'guide' });
+    prisma.product.count.mockResolvedValue(1); prisma.merchantContent.create.mockResolvedValue({ id: 'guide' });
     await expect(
       service.createContent(
         'merchant',
         {
           kind: 'SCROLL',
           topic: 'FAQ',
-          title: '  Product answers  ',
+          productIds:'item',title: '  Product answers  ',
           caption: '  Helpful details  ',
         },
         file,
@@ -324,7 +324,7 @@ describe('merchant persistence and permissions', () => {
         merchantId: 'profile',
         kind: 'SCROLL',
         topic: 'FAQ',
-        title: 'Product answers',
+        products:{connect:[{id:'item'}]},scrollStatus:'PENDING',coverUrl:undefined,title: 'Product answers',
         caption: 'Helpful details',
         mediaUrl: 'https://media.example/guide.mp4',
         mediaType: 'VIDEO',

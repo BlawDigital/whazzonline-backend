@@ -12,6 +12,10 @@ import {
 } from 'class-validator';
 
 export class ContentDto {
+  @IsOptional() @IsString() @MaxLength(400) productIds?:string;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(0) @Max(86400) start?:number;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) @Max(60) duration?:number;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(0) @Max(59) cover?:number;
   @IsIn(['STORY', 'SCROLL']) kind!: 'STORY' | 'SCROLL';
   @IsString() @MinLength(2) @MaxLength(120) title!: string;
   @IsOptional() @IsString() @MaxLength(3000) caption?: string;
