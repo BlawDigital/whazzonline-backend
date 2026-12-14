@@ -101,7 +101,7 @@ export class MerchantService {
     ];
     const storyCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const where = {
-      scrollStatus: "LIVE",
+      scrollStatus: 'LIVE',
       OR: [{ kind: { not: 'STORY' } }, { createdAt: { gt: storyCutoff } }],
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.savedOnly === 'true' ? { merchantId: { in: saved } } : {}),
@@ -220,7 +220,7 @@ export class MerchantService {
     musicFile?: Express.Multer.File,
   ) {
     const profile = await this.merchant(userId, true);
-    if (profile.user.registrationType !== 'SELLER' && !this.isBusiness(profile))
+    if (profile.user.registrationType !== 'SELLER' && !this.isBusiness(profile) && !(dto.kind === 'SCROLL' && profile.user.role === 'VENDOR'))
       throw new ForbiddenException('A merchant account is required.');
 
     if (!profile.setupCompleted)
@@ -242,7 +242,7 @@ export class MerchantService {
       return await this.prisma.merchantContent.create({
         data: {
           merchantId: profile.id,
-          ...(scroll ? {products:{connect:ids.map(id=>({id}))},coverUrl:media.coverUrl,scrollStatus:profile.reviewStatus==='APPROVED'?'LIVE':'PENDING'}:{}),
+          ...(scroll ? {products:{connect:ids.map(id=>({id}))},coverUrl:media.coverUrl,scrollStatus:'LIVE'}:{}),
           kind: dto.kind,
           topic: dto.topic ?? 'UPDATE',
           title: dto.title.trim(),
@@ -281,7 +281,7 @@ export class MerchantService {
     if (content.merchant.userId !== userId)
       throw new ForbiddenException('You can only update your own content.');
     await this.merchant(userId, true);
-    if(content.kind==='SCROLL') throw new BadRequestException('Publish a new Scroll to replace this video.');
+
     if (dto.title !== undefined && dto.title.trim().length < 2)
       throw new BadRequestException(
         'Add a title with at least two characters.',
@@ -294,6 +294,8 @@ export class MerchantService {
       throw new BadRequestException('SCROLL requires a video.');
     if (musicFile && content.kind !== 'STORY')
       throw new BadRequestException('Music can only be added to Stories.');
+    if (content.kind === 'SCROLL' && file)
+      throw new BadRequestException('Publish a new Scroll to replace this video.');
     const media = file ? await uploadMerchantMedia(file) : undefined;
     let music: Awaited<ReturnType<typeof uploadStoryMusic>> | undefined;
     try {

@@ -27,7 +27,7 @@ describe('merchant persistence and permissions', () => {
       update: jest.fn(),
     },
     vendorCategory: { findFirst: jest.fn(), create: jest.fn() },
-    product: { count:jest.fn(), findFirst: jest.fn(), update: jest.fn() },
+    product: { count: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     commerceOrderItem: { findFirst: jest.fn() },
     productReview: { upsert: jest.fn() },
   };
@@ -102,20 +102,16 @@ describe('merchant persistence and permissions', () => {
       .mockReturnValue({ uploader: { destroy } } as unknown as ReturnType<
         typeof cloudinaryClient
       >);
-    jest
-      .mocked(uploadMerchantMedia)
-      .mockResolvedValue({
-        mediaUrl: 'https://media.example/image.jpg',
-        mediaType: 'IMAGE',
-        publicId: 'photo',
-        resourceType: 'image',
-      });
-    jest
-      .mocked(uploadStoryMusic)
-      .mockResolvedValue({
-        url: 'https://media.example/music.mp3',
-        publicId: 'music',
-      });
+    jest.mocked(uploadMerchantMedia).mockResolvedValue({
+      mediaUrl: 'https://media.example/image.jpg',
+      mediaType: 'IMAGE',
+      publicId: 'photo',
+      resourceType: 'image',
+    });
+    jest.mocked(uploadStoryMusic).mockResolvedValue({
+      url: 'https://media.example/music.mp3',
+      publicId: 'music',
+    });
     prisma.merchantContent.create.mockRejectedValue(
       new Error('Database unavailable'),
     );
@@ -149,7 +145,7 @@ describe('merchant persistence and permissions', () => {
         { title: 'New title' },
         {} as Express.Multer.File,
       ),
-    ).rejects.toThrow('Add a media file');
+    ).rejects.toThrow(ForbiddenException);
     expect(uploadMerchantMedia).not.toHaveBeenCalled();
     expect(prisma.merchantContent.update).not.toHaveBeenCalled();
   });
@@ -271,7 +267,7 @@ describe('merchant persistence and permissions', () => {
     });
     await expect(
       service.createContent('merchant', { kind: 'SCROLL', title: 'A guide' }),
-    ).rejects.toThrow(ForbiddenException);
+    ).rejects.toThrow('Add a media file');
     prisma.vendorProfile.findUnique.mockResolvedValue(merchant);
     await expect(
       service.createContent('merchant', { kind: 'SCROLL', title: 'A guide' }),
@@ -295,7 +291,8 @@ describe('merchant persistence and permissions', () => {
     expect(prisma.product.update).not.toHaveBeenCalled();
   });
 
-  it('persists a business video upload without a premium-account requirement', async () => {
+  it.each(['PENDING', 'APPROVED', 'REJECTED'])('publishes a Scroll immediately for a merchant with %s verification', async (reviewStatus) => {
+    prisma.vendorProfile.findUnique.mockResolvedValue({ ...merchant, reviewStatus });
     const file = {
       mimetype: 'video/mp4',
       buffer: Buffer.from('fixture'),
@@ -306,14 +303,16 @@ describe('merchant persistence and permissions', () => {
       publicId: 'media-id',
       resourceType: 'video',
     });
-    prisma.product.count.mockResolvedValue(1); prisma.merchantContent.create.mockResolvedValue({ id: 'guide' });
+    prisma.product.count.mockResolvedValue(1);
+    prisma.merchantContent.create.mockResolvedValue({ id: 'guide' });
     await expect(
       service.createContent(
         'merchant',
         {
           kind: 'SCROLL',
           topic: 'FAQ',
-          productIds:'item',title: '  Product answers  ',
+          productIds: 'item',
+          title: '  Product answers  ',
           caption: '  Helpful details  ',
         },
         file,
@@ -324,7 +323,10 @@ describe('merchant persistence and permissions', () => {
         merchantId: 'profile',
         kind: 'SCROLL',
         topic: 'FAQ',
-        products:{connect:[{id:'item'}]},scrollStatus:'PENDING',coverUrl:undefined,title: 'Product answers',
+        products: { connect: [{ id: 'item' }] },
+        scrollStatus: 'LIVE',
+        coverUrl: undefined,
+        title: 'Product answers',
         caption: 'Helpful details',
         mediaUrl: 'https://media.example/guide.mp4',
         mediaType: 'VIDEO',

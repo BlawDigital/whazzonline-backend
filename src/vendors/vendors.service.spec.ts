@@ -168,21 +168,6 @@ describe('VendorsService', () => {
     expect(prisma.walletTransaction.create).not.toHaveBeenCalled();
   });
 
-  it('upserts a profile for a vendor account', async () => {
-    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
-    prisma.vendorProfile.upsert.mockResolvedValue({ id: 'profile-id' });
-
-    await service.saveProfile('vendor-id', {
-      address: '1 Market Road',
-      category: 'Fashion & Accessories',
-      city: 'Ikeja',
-      description: 'Clothing and shoes',
-      lga: 'Ikeja',
-      state: 'Lagos',
-      storeName: 'Example Store',
-      subCategory: 'Clothing',
-    });
-
     it.each(['AB', 'A'.repeat(33), '   '])(
       'rejects a business name outside 3–32 characters: %s',
       async (storeName) => {
@@ -203,6 +188,21 @@ describe('VendorsService', () => {
         expect(prisma.vendorProfile.upsert).not.toHaveBeenCalled();
       },
     );
+
+  it('upserts a profile for a vendor account', async () => {
+    prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
+    prisma.vendorProfile.upsert.mockResolvedValue({ id: 'profile-id' });
+
+    await service.saveProfile('vendor-id', {
+      address: '1 Market Road',
+      category: 'Fashion & Accessories',
+      city: 'Ikeja',
+      description: 'Clothing and shoes',
+      lga: 'Ikeja',
+      state: 'Lagos',
+      storeName: 'Example Store',
+      subCategory: 'Clothing',
+    });
 
     expect(prisma.vendorProfile.upsert).toHaveBeenCalledWith({
       create: {

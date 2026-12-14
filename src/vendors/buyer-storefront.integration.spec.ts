@@ -211,7 +211,7 @@ databaseTests('Buyer storefront and receipt HTTP persistence', () => {
         ...fields,
         status: 'confirmed',
         completedAt: null,
-        items: { create: item },
+        items: { create: {...item,selectedVariants:item.selectedVariants ?? {}} },
       },
     });
     const paid = await request(app.getHttpServer())

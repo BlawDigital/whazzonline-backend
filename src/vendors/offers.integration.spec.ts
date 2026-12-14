@@ -235,8 +235,8 @@ databaseTests('offers with isolated PostgreSQL and authenticated HTTP', () => {
     expect(draft.status).toBe('DRAFT');
     expect(
       (await db.product.findUniqueOrThrow({ where: { id: s.products[0].id } }))
-        .promoPrice,
-    ).toBeNull();
+        .unitPrice,
+    ).toBe(s.products[0].unitPrice);
     await expect(
       vendors.createOffer(s.user.id, { ...dto, intent: 'PUBLISH' }, draft.id),
     ).resolves.toMatchObject({ id: draft.id, status: 'ACTIVE' });
@@ -433,21 +433,15 @@ databaseTests('offers with isolated PostgreSQL and authenticated HTTP', () => {
       where: { id: first.id },
       data: { endsAt: new Date(Date.now() - 1000) },
     });
-    await db.product.update({
-      where: { id: s.products[0].id },
-      data: { promoEndsAt: new Date(Date.now() - 1000) },
-    });
+
     expect(
       (await checkout(s.user.id, [{ id: s.products[0].id, quantity: 1 }]))
         .total,
     ).toBe(1000);
   });
-  it('retains older product promotions in merchant and buyer offers without duplicating wizard offers', async () => {
+  it('lists product discounts once in merchant and buyer offers', async () => {
     const s = await store();
-    await vendors.createProductOffer(s.user.id, s.products[0].id, {
-      promoPrice: 800,
-      durationHours: 24,
-    });
+    const first = await vendors.createOffer(s.user.id,discount([s.products[0].id]));
     await merchants.saveContact(buyer, s.user.id);
     expect(
       (await vendors.findOffers(s.user.id)).filter((o) =>
@@ -456,9 +450,9 @@ databaseTests('offers with isolated PostgreSQL and authenticated HTTP', () => {
     ).toHaveLength(1);
     expect(
       (await merchants.offers(buyer)).find(
-        (o) => o.id === `product-${s.products[0].id}`,
+        (o) => o.id === first.id,
       ),
-    ).toMatchObject({ discountValue: 800 });
+    ).toMatchObject({ discountValue: first.discountValue });
     const structured = await vendors.createOffer(
       s.user.id,
       discount([s.products[1].id]),

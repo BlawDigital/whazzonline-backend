@@ -10,6 +10,7 @@ import { OTP_PROVIDER } from '../auth/otp/otp.provider';
 
 // The HTTP assertions below verify the required fields from these JSON responses.
 type TestPayload = {
+  storeName:string;bankAccountNumber?:string;
   id: string;
   verified: boolean;
   accessToken: string;
@@ -20,7 +21,7 @@ type TestPayload = {
     userId: string;
     storeName: string;
     bankAccountNumber?: string;
-    about: string;
+    cacUrl?:string;about: string;
   };
   products: { id: string; salesCount: number }[];
   categories: { name: string; productCount: number }[];
@@ -242,7 +243,7 @@ const isolated =
       expect(
         payload(marketplace).vendors.find(
           (v: { id: string }) => v.id === userId,
-        ).featuredProductId,
+        )?.featuredProductId,
       ).toBe(productId);
       await request(app.getHttpServer())
         .patch(`/vendors/${userId}/storefront`)
@@ -467,6 +468,7 @@ const isolated =
       const notice = payload(feed).notifications.find(
         (n: { productId: string }) => n.productId === productId,
       );
+      if(!notice) throw new Error('Missing inventory notification');
       expect(notice.read).toBe(false);
       await request(app.getHttpServer())
         .patch('/seller/notifications/read')
@@ -485,7 +487,7 @@ const isolated =
       expect(
         payload(restored).notifications.find(
           (n: { id: string }) => n.id === notice.id,
-        ).read,
+        )?.read,
       ).toBe(true);
       await request(app.getHttpServer())
         .patch('/seller/notifications/settings')
