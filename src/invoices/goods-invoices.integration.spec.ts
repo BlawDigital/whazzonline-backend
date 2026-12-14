@@ -87,6 +87,7 @@ databaseTests('direct merchant invoice integration', () => {
           bankAccountName: name,
           bankAccountNumber: account,
           bankCode: '123',
+          paystackSubaccountCode: `ACCT_TEST_${account},`,
         },
       });
       const p = await prisma.product.create({
@@ -226,6 +227,127 @@ databaseTests('direct merchant invoice integration', () => {
     expect(finance.availableBalance).toBe(0);
     expect(finance.totalSales).toBe(5000);
   });
+
+  it('sends product subtotals to vendor subaccounts and retains delivery fees on the platform', async () => {
+    provider = {
+      authorization_url: 'https://checkout.paystack.com/test-marketplace',
+    };
+
+    const fetchMock = global.fetch as jest.Mock;
+    const previousCalls = fetchMock.mock.calls.length;
+
+    const makeLine = (productId: string, vendorId: string) => ({
+      productId,
+      vendorId,
+      vendorName: 'Test Store',
+      name: 'Test product',
+      subtitle: 'Test product description',
+      imageUri: '',
+      sku: 'TEST-SKU',
+      unitPrice: 2500,
+      quantity: 2,
+      originalPrice: null,
+      selectedColor: null,
+      selectedSize: null,
+      selectedVariants: {},
+      deliveryAddress: 'Test delivery',
+    });
+
+    const batch = await invoices.createCheckout({
+      guest: {
+        firstName: 'Guest',
+        lastName: 'Buyer',
+        email: 'guest-marketplace@example.com',
+        phone: '+2348012345678',
+      },
+      address: {
+        label: 'Test delivery',
+        latitude: 6.5,
+        longitude: 3.3,
+      },
+      paymentMethod: 'card',
+      deliveryFee: 1000,
+      lines: [makeLine(product, vendor), makeLine(otherProduct, otherVendor)],
+    });
+
+    expect(batch.authorizationUrl).toBe(
+      'https://checkout.paystack.com/test-marketplace',
+    );
+
+    const order = await prisma.commerceOrder.findUniqueOrThrow({
+      where: { id: batch.id },
+      include: { invoices: true },
+    });
+
+    expect(order.subtotal).toBe(10000);
+    expect(order.deliveryFee).toBe(1000);
+    expect(order.total).toBe(11000);
+
+    expect(order.invoices).toHaveLength(2);
+
+    const invoiceSubtotal = order.invoices.reduce(
+      (sum, invoice) => sum + invoice.subtotal,
+      0,
+    );
+    const invoiceDelivery = order.invoices.reduce(
+      (sum, invoice) => sum + invoice.deliveryFee,
+      0,
+    );
+
+    expect(invoiceSubtotal).toBe(10000);
+    expect(invoiceDelivery).toBe(1000);
+
+    const initializeCall = fetchMock.mock.calls
+      .slice(previousCalls)
+      .find(([url]) => String(url).endsWith('/transaction/initialize'));
+
+    expect(initializeCall).toBeDefined();
+
+    const payload = JSON.parse(initializeCall![1].body as string);
+
+    expect(payload).toMatchObject({
+      email: 'guest-marketplace@example.com',
+      amount: 1100000,
+      currency: 'NGN',
+      metadata: {
+        orderId: order.id,
+        purpose: 'marketplace_checkout',
+      },
+      split: {
+        type: 'flat',
+        currency: 'NGN',
+        bearer_type: 'account',
+      },
+    });
+
+    const expectedSubaccounts = [
+      {
+        subaccount: `ACCT_TEST_1234567890`,
+        share: 500000,
+      },
+      {
+        subaccount: `ACCT_TEST_0987654321`,
+        share: 500000,
+      },
+    ];
+
+    expect(payload.split.subaccounts).toEqual(
+      expect.arrayContaining(expectedSubaccounts),
+    );
+
+    const vendorShares = payload.split.subaccounts.reduce(
+      (sum: number, item: { share: number }) => sum + item.share,
+      0,
+    );
+
+    const platformRemainder = payload.amount - vendorShares;
+
+    expect(vendorShares).toBe(1000000);
+    expect(platformRemainder).toBe(100000);
+    expect(platformRemainder).toBe(invoiceDelivery * 100);
+    expect(platformRemainder).toBe((order.total - invoiceSubtotal) * 100);
+  });
+
   it('keeps rejected reports unpaid, blocks dispatch, and releases reserved stock exactly once', async () => {
     const before = (
         await prisma.product.findUniqueOrThrow({ where: { id: product } })
