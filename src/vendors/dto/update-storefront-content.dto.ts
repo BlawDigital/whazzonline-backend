@@ -65,7 +65,7 @@ export class UpdateStorefrontContentDto {
   @IsIn(['CEO', 'Authorized representative'])
   representativeRole?: string;
   @IsOptional() @IsString() @MaxLength(2000) representativeBio?: string;
-  @IsOptional() @IsString() @MinLength(2) @MaxLength(120) storeName?: string;
+  @IsOptional() @IsString() @MinLength(3) @MaxLength(32) storeName?: string;
   @IsOptional() @IsString() @MinLength(2) @MaxLength(80) state?: string;
   @IsOptional() @IsString() @MinLength(2) @MaxLength(80) city?: string;
   @IsOptional() @IsString() @MinLength(2) @MaxLength(80) lga?: string;

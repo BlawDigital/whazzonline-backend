@@ -195,7 +195,7 @@ export class VendorsService {
     const { orderItems, profile, wallet } = await this.financeData(userId);
     const directInvoices = await this.prisma.goodsInvoice.findMany({
       where: { vendorId: userId, status: 'PAID' },
-      select: { id: true, subtotal: true, paidAt: true, orderId: true },
+      select: { id: true, subtotal: true, paidAt: true, createdAt: true, orderId: true },
     });
     const sales = [
       ...orderItems.map((item) => ({
@@ -206,11 +206,11 @@ export class VendorsService {
       })),
       ...directInvoices.map((invoice) => ({
         amount: invoice.subtotal,
-        createdAt: invoice.paidAt!,
+        createdAt: invoice.paidAt ?? invoice.createdAt,
         id: invoice.id,
         orderId: invoice.orderId,
       })),
-    ];
+    ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const grossSales = sales.reduce((sum, sale) => sum + sale.amount, 0);
     const platformFees = 0;
     const netEarnings = grossSales - platformFees;
@@ -988,6 +988,11 @@ export class VendorsService {
       throw new BadRequestException(
         'A named CEO or authorized representative is required.',
       );
+    const storeName = dto.storeName?.trim();
+    if (storeName !== undefined && (storeName.length < 3 || storeName.length > 32))
+      throw new BadRequestException(
+        'Business name must be between 3 and 32 characters.',
+      );
     if (dto.featuredProductId) {
       const product = await this.prisma.product.findFirst({
         where: {
@@ -1005,6 +1010,7 @@ export class VendorsService {
       where: { userId },
       data: {
         ...dto,
+        ...(storeName !== undefined ? { storeName } : {}),
         storefrontDetails: dto.storefrontDetails
           ? {
             ...dto.storefrontDetails,
@@ -1025,11 +1031,17 @@ export class VendorsService {
 
   async saveProfile(userId: string, dto: SaveVendorProfileDto) {
     await this.requireVendorUser(userId);
+    const storeName = dto.storeName.trim();
+    if (storeName.length < 3 || storeName.length > 32)
+      throw new BadRequestException(
+        'Business name must be between 3 and 32 characters.',
+      );
     return this.prisma.vendorProfile.upsert({
       where: { userId },
-      create: { ...dto, userId },
+      create: { ...dto, storeName, userId },
       update: {
         ...dto,
+        storeName,
         reviewStatus: 'DRAFT',
         setupCompleted: false,
         submittedAt: null,
@@ -1127,21 +1139,15 @@ export class VendorsService {
   //   });
   // }
 
-  async saveBank(userId: string, dto: SaveVendorBankDto) {
+  async resolveVendorBank(userId: string, bankCode: string, accountNumber: string) {
     await this.requireVendorUser(userId);
+    const { accountName } = await this.resolvePayoutBank(bankCode, accountNumber);
+    return { accountName };
+  }
 
-    const existing = await this.prisma.vendorProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!existing) {
-      throw new NotFoundException(
-        'Save the vendor profile before adding payment details.',
-      );
-    }
-
+  private async resolvePayoutBank(bankCode: string, accountNumber: string) {
     const bank = (await this.payoutBanks()).find(
-      (candidate) => candidate.code === dto.bankCode,
+      (candidate) => candidate.code === bankCode,
     );
 
     if (!bank) {
@@ -1157,7 +1163,7 @@ export class VendorsService {
         account_name: string;
         account_number: string;
       }>(
-        `bank/resolve?account_number=${encodeURIComponent(dto.accountNumber)}&bank_code=${encodeURIComponent(bank.code)}`,
+        `bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bank.code)}`,
         'GET',
       );
     } catch (error) {
@@ -1169,6 +1175,24 @@ export class VendorsService {
       throw error;
     }
 
+    return { accountName: account.account_name, bank };
+  }
+
+  async saveBank(userId: string, dto: SaveVendorBankDto) {
+    await this.requireVendorUser(userId);
+
+    const existing = await this.prisma.vendorProfile.findUnique({
+      where: { userId },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(
+        'Save the vendor profile before adding payment details.',
+      );
+    }
+
+    const { accountName, bank } = await this.resolvePayoutBank(dto.bankCode, dto.accountNumber);
+
     const bankChanged =
       existing.bankAccountNumber !== dto.accountNumber ||
       existing.bankCode !== bank.code;
@@ -1176,7 +1200,7 @@ export class VendorsService {
     return this.prisma.vendorProfile.update({
       where: { userId },
       data: {
-        bankAccountName: account.account_name,
+        bankAccountName: accountName,
         bankAccountNumber: dto.accountNumber,
         bankCode: bank.code,
         bankName: bank.name,

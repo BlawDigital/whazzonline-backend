@@ -26,7 +26,7 @@ import {
   ReviewVoteDto,
 } from './dto/store-community.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
-import { SaveVendorBankDto } from './dto/save-vendor-bank.dto';
+import { ResolveVendorBankDto, SaveVendorBankDto } from './dto/save-vendor-bank.dto';
 import { SaveVendorProfileDto } from './dto/save-vendor-profile.dto';
 import { SubmitVendorProfileDto } from './dto/submit-vendor-profile.dto';
 import { UpdateStorefrontContentDto } from './dto/update-storefront-content.dto';
@@ -63,6 +63,17 @@ export class VendorsController {
   @UseGuards(JwtAuthGuard)
   payoutBanks() {
     return this.vendorsService.payoutBanks();
+  }
+
+  @Post(':userId/bank/resolve')
+  @UseGuards(JwtAuthGuard)
+  resolveBank(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+    @Body() dto: ResolveVendorBankDto,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.resolveVendorBank(userId, dto.bankCode, dto.accountNumber);
   }
 
   @Get(':userId/profile')

@@ -1,9 +1,16 @@
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class SaveVendorProfileDto {
   @IsString()
   @IsNotEmpty()
-  @MaxLength(120)
+  @MinLength(3)
+  @MaxLength(32)
   storeName!: string;
 
   @IsString()
