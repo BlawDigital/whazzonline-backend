@@ -42,6 +42,8 @@ enum PhoneOtpPurpose {
 }
 
 model User {
+  scrollLikes ScrollLike[]
+  scrollComments ScrollComment[]
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -464,6 +466,7 @@ enum ProductCondition {
 }
 
 model Product {
+  scrolls MerchantContent[]
   id        String          @id @default(uuid())
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
@@ -941,7 +944,34 @@ model MerchantContact {
   @@index([merchantId])
 }
 
+model ScrollLike {
+  contentId String
+  userId String
+  content MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([contentId, userId])
+  @@index([userId])
+}
+model ScrollComment {
+  id String @id @default(uuid())
+  createdAt DateTime @default(now())
+  contentId String
+  userId String
+  body String
+  content MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([contentId, createdAt])
+  @@index([userId])
+}
 model MerchantContent {
+  products Product[]
+  likes ScrollLike[]
+  comments ScrollComment[]
+  shareCount Int @default(0)
+  coverUrl String?
+  scrollStatus String @default("LIVE")
+  reviewedAt DateTime?
+  @@index([kind, scrollStatus, createdAt])
   musicUrl      String?
   musicPublicId String?
   id            String        @id @default(uuid())

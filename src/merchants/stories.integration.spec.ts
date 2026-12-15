@@ -8,12 +8,10 @@ import { AppModule } from '../app.module';
 import { PrismaService } from '../../prisma/prisma.service';
 
 jest.mock('./merchant-media', () => ({
-  uploadStoryMusic: jest
-    .fn()
-    .mockResolvedValue({
-      url: 'https://example.test/story.mp3',
-      publicId: 'story-music',
-    }),
+  uploadStoryMusic: jest.fn().mockResolvedValue({
+    url: 'https://example.test/story.mp3',
+    publicId: 'story-music',
+  }),
   uploadMerchantMedia: jest.fn().mockResolvedValue({
     mediaUrl: 'https://example.test/story.png',
     mediaType: 'IMAGE',
@@ -96,6 +94,96 @@ const isolated =
           where: { id: { in: [seller, buyer, outsider] } },
         });
       await app?.close();
+    });
+    it('immediately publishes seller video without screening or approval and lets buyers engage', async () => {
+      const profile = await db.vendorProfile.update({
+        where: { userId: seller },
+        data: { reviewStatus: 'PENDING' },
+      });
+      const product = await db.product.create({
+        data: {
+          vendorProfileId: profile.id,
+          name: 'Scroll shirt',
+          category: 'Fashion',
+          quantity: 2,
+          unitPrice: 1000,
+          imageUrls: [],
+        },
+      });
+      const api = request(app.getHttpServer());
+      const submit = (id: string) =>
+        api
+          .post('/merchants/content')
+          .auth(sellerToken, { type: 'bearer' })
+          .field('kind', 'SCROLL')
+          .field('title', 'New shirt')
+          .field('productIds', id)
+          .attach('media', Buffer.from('video'), {
+            filename: 'shirt.mp4',
+            contentType: 'video/mp4',
+          });
+      await submit(randomUUID()).expect(400);
+      const created = await submit(product.id).expect(201);
+      const id = created.body.id;
+      expect(created.body.scrollStatus).toBe('LIVE');
+      const base = '/merchants/scrolls/' + id;
+      await api.get(base + '/watch').expect(200);
+      await api
+        .patch(base + '/review')
+        .auth(buyerToken, { type: 'bearer' })
+        .send({ status: 'LIVE' })
+        .expect(403);
+      await db.user.update({
+        where: { id: outsider },
+        data: { role: 'ADMIN' },
+      });
+      await api
+        .patch(base + '/review')
+        .auth(outsiderToken, { type: 'bearer' })
+        .send({ status: 'LIVE' })
+        .expect(404);
+      await db.user.update({
+        where: { id: outsider },
+        data: { role: 'CUSTOMER' },
+      });
+      await api
+        .get(base + '/watch')
+        .expect(200)
+        .expect(new RegExp(product.id));
+      for (const action of ['like', 'like', 'share', 'comments'])
+        await api
+          .post(base + '/' + action)
+          .auth(buyerToken, { type: 'bearer' })
+          .send({ body: 'Great' })
+          .expect(201);
+      const feed = await api
+        .get('/merchants/scrolls')
+        .auth(buyerToken, { type: 'bearer' })
+        .expect(200);
+      expect(feed.body.items[0]).toMatchObject({
+        id,
+        liked: true,
+        shareCount: 1,
+        products: [{ id: product.id }],
+        _count: { likes: 1, comments: 1 },
+      });
+      await api
+        .delete(base + '/like')
+        .auth(buyerToken, { type: 'bearer' })
+        .expect(200);
+      await db.product.update({
+        where: { id: product.id },
+        data: { quantity: 0 },
+      });
+      await api.get(base + '/watch').expect(404);
+      await api
+        .delete('/merchants/content/' + id)
+        .auth(sellerToken, { type: 'bearer' })
+        .expect(200);
+      await db.vendorProfile.update({
+        where: { userId: seller },
+        data: { reviewStatus: 'APPROVED' },
+      });
     });
     it('publishes media, exposes it on buyer and merchant Home, edits only as owner and deletes', async () => {
       const created = await request(app.getHttpServer())

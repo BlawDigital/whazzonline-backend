@@ -1,3 +1,4 @@
+import { ScrollController } from './scroll.controller';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from 'prisma/prisma.module';
 import {
@@ -7,7 +8,7 @@ import {
 import { MerchantService } from './merchant.service';
 @Module({
   imports: [PrismaModule],
-  controllers: [MerchantController, MerchantPublicController],
+  controllers: [ScrollController, MerchantController, MerchantPublicController],
   providers: [MerchantService],
 })
 export class MerchantModule {}

@@ -15,7 +15,10 @@ export function validMerchantMedia(buffer: Buffer, mime: string) {
     buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
   );
 }
-export async function uploadMerchantMedia(file: Express.Multer.File) {
+export async function uploadMerchantMedia(
+  file: Express.Multer.File,
+  clip?: { start: number; duration: number; cover: number },
+) {
   if (!validMerchantMedia(file.buffer, file.mimetype))
     throw new BadRequestException(
       'Choose a JPEG, PNG, WebP, MP4, MOV or WebM file.',
@@ -29,6 +32,19 @@ export async function uploadMerchantMedia(file: Express.Multer.File) {
           {
             resource_type: resourceType,
             public_id: publicId,
+            ...(clip
+              ? {
+                  format: 'mp4',
+                  transformation: [
+                    {
+                      start_offset: clip.start,
+                      duration: clip.duration,
+                      video_codec: 'h264',
+                      audio_codec: 'aac',
+                    },
+                  ],
+                }
+              : {}),
             overwrite: false,
             timeout: 60000,
             ...(timestamp ? { timestamp } : {}),
@@ -48,6 +64,18 @@ export async function uploadMerchantMedia(file: Express.Multer.File) {
     );
   });
   return {
+    ...(clip
+      ? {
+          coverUrl: result.secure_url
+            .replace(
+              '/video/upload/',
+              '/video/upload/so_' +
+                Math.min(clip.cover, clip.duration - 1) +
+                '/',
+            )
+            .replace(/\.[^.]+$/, '.jpg'),
+        }
+      : {}),
     mediaUrl: result.secure_url,
     mediaType: resourceType.toUpperCase(),
     publicId,
