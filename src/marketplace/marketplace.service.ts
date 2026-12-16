@@ -35,7 +35,10 @@ export class MarketplaceService {
   async list() {
     const [products, vendors] = await Promise.all([
       this.prisma.product.findMany({
-        where: { status: 'ACTIVE', vendorProfile: { setupCompleted: true } },
+        where: {
+          status: 'ACTIVE',
+          vendorProfile: { setupCompleted: true, user: { isActive: true } },
+        },
         include: {
           aisle: {
             select: { name: true },
@@ -59,13 +62,14 @@ export class MarketplaceService {
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.vendorProfile.findMany({
-        where: { setupCompleted: true },
+        where: { setupCompleted: true, user: { isActive: true } },
         orderBy: { createdAt: 'desc' },
         select: {
           address: true,
           featuredProductId: true,
           bannerUrl: true,
           category: true,
+          createdAt: true,
           reviewStatus: true,
           city: true,
           description: true,
@@ -238,6 +242,9 @@ export class MarketplaceService {
           vendor.user?.registrationType === 'BUSINESS' ||
           vendor.user?.role === 'BUSINESS',
         id: vendor.userId,
+        city: vendor.city,
+        state: vendor.state,
+        createdAt: vendor.createdAt?.toISOString(),
         location: `${vendor.city}, ${vendor.state}`,
         mapAddress: [vendor.address, vendor.city, vendor.state, 'Nigeria']
           .filter(Boolean)
