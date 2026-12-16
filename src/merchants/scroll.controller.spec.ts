@@ -12,7 +12,8 @@ describe('Scroll comments HTTP contract', () => {
   const contentId = '730f07ac-59d1-48bf-9bc8-f2b9b96270b3';
   const commentId = '9e213ca3-c502-4d80-a640-58551d7dceab';
   const db = {
-    merchantContent: { findFirst: jest.fn() },
+    merchantContent: { findFirst: jest.fn(), findMany: jest.fn() },
+    scrollLike: { findMany: jest.fn() },
     scrollComment: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -43,7 +44,12 @@ describe('Scroll comments HTTP contract', () => {
     jest.clearAllMocks();
     db.merchantContent.findFirst.mockResolvedValue({
       id: contentId,
-      merchant: { userId: 'merchant' },
+      merchant: {
+        userId: 'merchant',
+        storeName: 'Ada Store',
+        logoUrl: 'logo.jpg',
+        reviewStatus: 'APPROVED',
+      },
     });
     db.scrollComment.findMany.mockResolvedValue([
       {
@@ -69,6 +75,135 @@ describe('Scroll comments HTTP contract', () => {
     });
   });
   const auth = (sub: string) => `Bearer ${jwt.sign({ sub })}`;
+  it('only exposes actual liker profiles to the Scroll owner with bounded pagination', async () => {
+    db.scrollLike.findMany.mockResolvedValue([
+      {
+        user: {
+          id: 'buyer',
+          firstName: 'Ada',
+          lastName: 'Okafor',
+          avatarUrl: null,
+        },
+      },
+      {
+        user: { id: 'other', firstName: null, lastName: null, avatarUrl: null },
+      },
+    ]);
+    const response = await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/likes?limit=1&offset=2`)
+      .set('Authorization', auth('merchant'))
+      .expect(200);
+    expect(response.body).toEqual({
+      items: [
+        { id: 'buyer', firstName: 'Ada', lastName: 'Okafor', avatarUrl: null },
+      ],
+      hasMore: true,
+    });
+    expect(db.merchantContent.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: contentId,
+        kind: 'SCROLL',
+        merchant: { userId: 'merchant', user: { isActive: true } },
+      },
+      select: { id: true },
+    });
+    expect(db.scrollLike.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { contentId },
+        skip: 2,
+        take: 2,
+        orderBy: { userId: 'asc' },
+        select: {
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              avatarUrl: true,
+            },
+          },
+        },
+      }),
+    );
+    await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/likes`)
+      .expect(401);
+    await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/likes?limit=51`)
+      .set('Authorization', auth('merchant'))
+      .expect(400);
+    db.scrollLike.findMany.mockClear();
+    db.merchantContent.findFirst.mockResolvedValue(null);
+    await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/likes`)
+      .set('Authorization', auth('other'))
+      .expect(404);
+    expect(db.scrollLike.findMany).not.toHaveBeenCalled();
+  });
+  it('lists the owner Scrolls with edit metadata and all persisted product tags', async () => {
+    db.merchantContent.findMany.mockResolvedValue([
+      {
+        id: contentId,
+        title: 'My Scroll',
+        createdAt: new Date('2026-12-16T10:00:00Z'),
+        likes: [],
+        products: [{ id: 'sold-out-product' }],
+        _count: { likes: 3, comments: 2 },
+        shareCount: 4,
+      },
+    ]);
+    const response = await request(app.getHttpServer())
+      .get('/merchants/scrolls/mine')
+      .set('Authorization', auth('merchant'))
+      .expect(200);
+    expect(response.body.items[0]).toMatchObject({
+      title: 'My Scroll',
+      createdAt: '2026-12-16T10:00:00.000Z',
+      _count: { likes: 3, comments: 2 },
+      shareCount: 4,
+    });
+    expect(db.merchantContent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          kind: 'SCROLL',
+          merchant: { userId: 'merchant', user: { isActive: true } },
+        },
+        select: expect.objectContaining({
+          title: true,
+          createdAt: true,
+          products: expect.not.objectContaining({ where: expect.anything() }),
+        }),
+      }),
+    );
+    const tokenWithoutSubject = `Bearer ${jwt.sign({ role: 'BUSINESS' })}`;
+    await request(app.getHttpServer())
+      .get('/merchants/scrolls/mine')
+      .set('Authorization', tokenWithoutSubject)
+      .expect(401);
+  });
+  it('includes real merchant identity for creator root comments and nested replies', async () => {
+    db.scrollComment.findMany.mockResolvedValue([
+      {
+        id: commentId,
+        userId: 'merchant',
+        likes: [],
+        parentId: contentId,
+        user: { firstName: 'Person' },
+      },
+    ]);
+    const response = await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/comments?parentId=${commentId}`)
+      .expect(200);
+    expect(response.body[0]).toMatchObject({
+      isCreator: true,
+      creator: {
+        storeName: 'Ada Store',
+        logoUrl: 'logo.jpg',
+        reviewStatus: 'APPROVED',
+      },
+      user: { firstName: 'Person' },
+    });
+  });
   it('lists root threads and personalized likes with sorting and validated pagination', async () => {
     const response = await request(app.getHttpServer())
       .get(

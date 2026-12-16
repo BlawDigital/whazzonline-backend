@@ -14,6 +14,7 @@ import {
   Req,
   Redirect,
   UseGuards,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { PrismaService } from 'prisma/prisma.service';
@@ -52,7 +53,17 @@ export class ScrollController {
   private async check(id: string) {
     const content = await this.db.merchantContent.findFirst({
       where: { ...live, id },
-      select: { id: true, merchant: { select: { userId: true } } },
+      select: {
+        id: true,
+        merchant: {
+          select: {
+            userId: true,
+            storeName: true,
+            logoUrl: true,
+            reviewStatus: true,
+          },
+        },
+      },
     });
     if (!content)
       throw new NotFoundException('This Scroll is no longer available.');
@@ -75,7 +86,7 @@ export class ScrollController {
     const rows = await this.db.merchantContent.findMany({
       where:
         mode === 'mine'
-          ? { kind: 'SCROLL', merchant: { userId } }
+          ? { kind: 'SCROLL', merchant: { userId, user: { isActive: true } } }
           : mode === 'review'
             ? { kind: 'SCROLL', scrollStatus: 'PENDING' }
             : {
@@ -89,6 +100,8 @@ export class ScrollController {
       take: q.limit + 1,
       select: {
         id: true,
+        title: true,
+        createdAt: true,
         caption: true,
         mediaUrl: true,
         coverUrl: true,
@@ -106,7 +119,9 @@ export class ScrollController {
           },
         },
         products: {
-          where: { status: 'ACTIVE', quantity: { gt: 0 } },
+          ...(mode === 'mine'
+            ? {}
+            : { where: { status: 'ACTIVE' as const, quantity: { gt: 0 } } }),
           select: { id: true, name: true, imageUrls: true, unitPrice: true },
           orderBy: { id: 'asc' },
         },
@@ -134,7 +149,44 @@ export class ScrollController {
     @Req() r: AuthenticatedRequest,
     @Query() q: FeedDto,
   ) {
+    if (!r.user.sub) throw new UnauthorizedException();
     return this.list(q, r.user.sub, 'mine');
+  }
+  @UseGuards(JwtAuthGuard) @Get(':id/likes') async likers(
+    @Req() r: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: FeedDto,
+  ) {
+    if (!r.user.sub) throw new UnauthorizedException();
+    const owned = await this.db.merchantContent.findFirst({
+      where: {
+        id,
+        kind: 'SCROLL',
+        merchant: { userId: r.user.sub, user: { isActive: true } },
+      },
+      select: { id: true },
+    });
+    if (!owned) throw new NotFoundException('This Scroll is unavailable.');
+    const rows = await this.db.scrollLike.findMany({
+      where: { contentId: id },
+      orderBy: { userId: 'asc' },
+      skip: q.offset,
+      take: q.limit + 1,
+      select: {
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            avatarUrl: true,
+          },
+        },
+      },
+    });
+    return {
+      items: rows.slice(0, q.limit).map((row) => row.user),
+      hasMore: rows.length > q.limit,
+    };
   }
   @UseGuards(JwtAuthGuard) @Get('review') async queue(
     @Req() r: AuthenticatedRequest,
@@ -221,6 +273,15 @@ export class ScrollController {
       canDelete:
         !!userId && (authorId === userId || content.merchant.userId === userId),
       isCreator: authorId === content.merchant.userId,
+      ...(authorId === content.merchant.userId
+        ? {
+            creator: {
+              storeName: content.merchant.storeName,
+              logoUrl: content.merchant.logoUrl,
+              reviewStatus: content.merchant.reviewStatus,
+            },
+          }
+        : {}),
     }));
   }
   @UseGuards(JwtAuthGuard) @Post(':id/comments') async comment(
@@ -252,6 +313,15 @@ export class ScrollController {
       liked: false,
       canDelete: true,
       isCreator: userId === content.merchant.userId,
+      ...(userId === content.merchant.userId
+        ? {
+            creator: {
+              storeName: content.merchant.storeName,
+              logoUrl: content.merchant.logoUrl,
+              reviewStatus: content.merchant.reviewStatus,
+            },
+          }
+        : {}),
     };
   }
   private async checkComment(contentId: string, commentId: string) {

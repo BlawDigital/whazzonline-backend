@@ -6,6 +6,67 @@ import {
 import { randomUUID } from 'node:crypto';
 import { withCloudinaryClock } from '../storage/cloudinary-clock';
 
+type MerchantVideoClip = { start: number; duration: number; cover: number };
+
+function videoTransformation(clip: MerchantVideoClip) {
+  return {
+    format: 'mp4',
+    transformation: [
+      {
+        start_offset: clip.start,
+        duration: clip.duration,
+        video_codec: 'h264',
+        audio_codec: 'aac',
+      },
+    ],
+  };
+}
+
+function videoCover(mediaUrl: string, clip: MerchantVideoClip) {
+  return mediaUrl
+    .replace('/video/upload/', `/video/upload/so_${clip.cover}/`)
+    .replace(/\.[^.]+$/, '.jpg');
+}
+
+/** Reprocess only the stored asset selected by an authorized owner lookup. */
+export async function reprocessMerchantVideo(
+  storedPublicId: string,
+  clip: MerchantVideoClip,
+) {
+  if (!/^whazzonline\/merchant-content\/[A-Za-z0-9_-]+$/.test(storedPublicId))
+    throw new BadRequestException(
+      'This video cannot be edited. Choose a new video.',
+    );
+  const client = cloudinaryClient();
+  const publicId = `whazzonline/merchant-content/${randomUUID()}`;
+  const source = client.url(storedPublicId, {
+    resource_type: 'video',
+    secure: true,
+    format: 'mp4',
+  });
+  const result = await withCloudinaryClock((timestamp) =>
+    client.uploader.upload(source, {
+      resource_type: 'video',
+      public_id: publicId,
+      ...videoTransformation(clip),
+      overwrite: false,
+      timeout: 60000,
+      ...(timestamp ? { timestamp } : {}),
+    }),
+  ).catch(() => {
+    throw new BadGatewayException(
+      'We couldn’t save your video. Please try again.',
+    );
+  });
+  return {
+    coverUrl: videoCover(result.secure_url, clip),
+    mediaUrl: result.secure_url,
+    mediaType: 'VIDEO',
+    publicId,
+    resourceType: 'video' as const,
+  };
+}
+
 export function validMerchantMedia(buffer: Buffer, mime: string) {
   if (mime.startsWith('image/')) return validFileSignature(buffer, mime);
   if (mime === 'video/mp4' || mime === 'video/quicktime')
@@ -17,7 +78,7 @@ export function validMerchantMedia(buffer: Buffer, mime: string) {
 }
 export async function uploadMerchantMedia(
   file: Express.Multer.File,
-  clip?: { start: number; duration: number; cover: number },
+  clip?: MerchantVideoClip,
 ) {
   if (!validMerchantMedia(file.buffer, file.mimetype))
     throw new BadRequestException(
@@ -32,19 +93,7 @@ export async function uploadMerchantMedia(
           {
             resource_type: resourceType,
             public_id: publicId,
-            ...(clip
-              ? {
-                  format: 'mp4',
-                  transformation: [
-                    {
-                      start_offset: clip.start,
-                      duration: clip.duration,
-                      video_codec: 'h264',
-                      audio_codec: 'aac',
-                    },
-                  ],
-                }
-              : {}),
+            ...(clip ? videoTransformation(clip) : {}),
             overwrite: false,
             timeout: 60000,
             ...(timestamp ? { timestamp } : {}),
