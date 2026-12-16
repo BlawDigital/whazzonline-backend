@@ -5,7 +5,6 @@ import {
   Delete,
   ForbiddenException,
   Get,
-  Header,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -13,15 +12,22 @@ import {
   Post,
   Query,
   Req,
+  Redirect,
   UseGuards,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { IsIn, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { PrismaService } from 'prisma/prisma.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
 import { FeedDto } from './merchant.dto';
 class CommentDto {
   @IsString() @MaxLength(500) body!: string;
+  @IsOptional() @IsUUID() parentId?: string;
+}
+class CommentsQueryDto extends FeedDto {
+  @IsOptional() @IsUUID() parentId?: string;
+  @IsOptional() @IsIn(['top', 'newest']) sort?: 'top' | 'newest';
 }
 class ReviewDto {
   @IsIn(['LIVE', 'REJECTED']) status!: 'LIVE' | 'REJECTED';
@@ -36,19 +42,27 @@ const commentFields = {
   id: true,
   body: true,
   createdAt: true,
-  user: { select: { firstName: true } },
+  parentId: true,
+  userId: true,
+  user: { select: { firstName: true, avatarUrl: true } },
+  _count: { select: { likes: true, replies: true } },
 };
 @Controller('merchants/scrolls')
 export class ScrollController {
   constructor(private readonly db: PrismaService) {}
   private async check(id: string) {
-    if (
-      !(await this.db.merchantContent.findFirst({
-        where: { ...live, id },
-        select: { id: true },
-      }))
-    )
+    const content = await this.db.merchantContent.findFirst({
+      where: { ...live, id },
+      select: {
+        id: true,
+        merchant: {
+          select: { userId: true, storeName: true, logoUrl: true, reviewStatus: true },
+        },
+      },
+    });
+    if (!content)
       throw new NotFoundException('This Scroll is no longer available.');
+    return content;
   }
   private async admin(id: string) {
     if (
@@ -67,7 +81,7 @@ export class ScrollController {
     const rows = await this.db.merchantContent.findMany({
       where:
         mode === 'mine'
-          ? { kind: 'SCROLL', merchant: { userId } }
+          ? { kind: 'SCROLL', merchant: { userId, user: { isActive: true } } }
           : mode === 'review'
             ? { kind: 'SCROLL', scrollStatus: 'PENDING' }
             : {
@@ -81,6 +95,8 @@ export class ScrollController {
       take: q.limit + 1,
       select: {
         id: true,
+        title: true,
+        createdAt: true,
         caption: true,
         mediaUrl: true,
         coverUrl: true,
@@ -98,7 +114,9 @@ export class ScrollController {
           },
         },
         products: {
-          where: { status: 'ACTIVE', quantity: { gt: 0 } },
+          ...(mode === 'mine'
+            ? {}
+            : { where: { status: 'ACTIVE' as const, quantity: { gt: 0 } } }),
           select: { id: true, name: true, imageUrls: true, unitPrice: true },
           orderBy: { id: 'asc' },
         },
@@ -126,7 +144,36 @@ export class ScrollController {
     @Req() r: AuthenticatedRequest,
     @Query() q: FeedDto,
   ) {
+    if (!r.user.sub) throw new UnauthorizedException();
     return this.list(q, r.user.sub, 'mine');
+  }
+  @UseGuards(JwtAuthGuard) @Get(':id/likes') async likers(
+    @Req() r: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: FeedDto,
+  ) {
+    if (!r.user.sub) throw new UnauthorizedException();
+    const owned = await this.db.merchantContent.findFirst({
+      where: {
+        id,
+        kind: 'SCROLL',
+        merchant: { userId: r.user.sub, user: { isActive: true } },
+      },
+      select: { id: true },
+    });
+    if (!owned) throw new NotFoundException('This Scroll is unavailable.');
+    const rows = await this.db.scrollLike.findMany({
+      where: { contentId: id },
+      orderBy: { userId: 'asc' },
+      skip: q.offset,
+      take: q.limit + 1,
+      select: {
+        user: {
+          select: { id: true, firstName: true, lastName: true, avatarUrl: true },
+        },
+      },
+    });
+    return { items: rows.slice(0, q.limit).map((row) => row.user), hasMore: rows.length > q.limit };
   }
   @UseGuards(JwtAuthGuard) @Get('review') async queue(
     @Req() r: AuthenticatedRequest,
@@ -175,67 +222,144 @@ export class ScrollController {
       select: { shareCount: true },
     });
   }
-  @Get(':id/comments') async comments(
+  @Get(':id/comments') comments(
     @Param('id') id: string,
-    @Query() q: FeedDto,
+    @Query() q: CommentsQueryDto,
   ) {
-    await this.check(id);
-    return this.db.scrollComment.findMany({
-      where: { contentId: id },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: commentFields,
+    return this.listComments(id, q);
+  }
+  @UseGuards(JwtAuthGuard) @Get(':id/comments/member') memberComments(
+    @Req() r: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query() q: CommentsQueryDto,
+  ) {
+    return this.listComments(id, q, r.user.sub);
+  }
+  private async listComments(id: string, q: CommentsQueryDto, userId?: string) {
+    const content = await this.check(id);
+    const rows = await this.db.scrollComment.findMany({
+      where: { contentId: id, parentId: q.parentId ?? null },
+      orderBy:
+        q.sort === 'top'
+          ? [
+              { likes: { _count: 'desc' } },
+              { createdAt: 'desc' },
+              { id: 'desc' },
+            ]
+          : [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        ...commentFields,
+        likes: { where: { userId: userId ?? '' }, select: { userId: true } },
+      },
       take: q.limit,
       skip: q.offset,
     });
+    return rows.map(({ likes, userId: authorId, ...row }) => ({
+      ...row,
+      liked: likes.length > 0,
+      canDelete:
+        !!userId && (authorId === userId || content.merchant.userId === userId),
+      isCreator: authorId === content.merchant.userId,
+      ...(authorId === content.merchant.userId
+        ? { creator: { storeName: content.merchant.storeName, logoUrl: content.merchant.logoUrl, reviewStatus: content.merchant.reviewStatus } }
+        : {}),
+    }));
   }
   @UseGuards(JwtAuthGuard) @Post(':id/comments') async comment(
     @Req() r: AuthenticatedRequest,
     @Param('id') id: string,
     @Body() dto: CommentDto,
   ) {
-    await this.check(id);
+    const content = await this.check(id);
     if (!dto.body.trim()) throw new BadRequestException('Write a comment.');
-    return this.db.scrollComment.create({
-      data: { contentId: id, userId: r.user.sub, body: dto.body.trim() },
+    if (dto.parentId) {
+      const parent = await this.db.scrollComment.findFirst({
+        where: { id: dto.parentId, contentId: id, parentId: null },
+        select: { id: true },
+      });
+      if (!parent)
+        throw new BadRequestException('This comment is no longer available.');
+    }
+    const { userId, ...row } = await this.db.scrollComment.create({
+      data: {
+        contentId: id,
+        userId: r.user.sub,
+        body: dto.body.trim(),
+        parentId: dto.parentId,
+      },
       select: commentFields,
     });
+    return {
+      ...row,
+      liked: false,
+      canDelete: true,
+      isCreator: userId === content.merchant.userId,
+      ...(userId === content.merchant.userId
+        ? { creator: { storeName: content.merchant.storeName, logoUrl: content.merchant.logoUrl, reviewStatus: content.merchant.reviewStatus } }
+        : {}),
+    };
+  }
+  private async checkComment(contentId: string, commentId: string) {
+    await this.check(contentId);
+    const comment = await this.db.scrollComment.findFirst({
+      where: { id: commentId, contentId },
+      select: { id: true },
+    });
+    if (!comment)
+      throw new NotFoundException('This comment is no longer available.');
+  }
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/comments/:commentId/like')
+  async likeComment(
+    @Req() r: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('commentId', ParseUUIDPipe) commentId: string,
+  ) {
+    await this.checkComment(id, commentId);
+    await this.db.scrollCommentLike.createMany({
+      data: [{ commentId, userId: r.user.sub }],
+      skipDuplicates: true,
+    });
+    return { liked: true };
+  }
+  @UseGuards(JwtAuthGuard)
+  @Delete(':id/comments/:commentId/like')
+  async unlikeComment(
+    @Req() r: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('commentId', ParseUUIDPipe) commentId: string,
+  ) {
+    await this.checkComment(id, commentId);
+    await this.db.scrollCommentLike.deleteMany({
+      where: { commentId, userId: r.user.sub },
+    });
+    return { liked: false };
+  }
+  @UseGuards(JwtAuthGuard)
+  @Delete(':id/comments/:commentId')
+  async deleteComment(
+    @Req() r: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('commentId', ParseUUIDPipe) commentId: string,
+  ) {
+    const content = await this.check(id);
+    const comment = await this.db.scrollComment.findFirst({
+      where: { id: commentId, contentId: id },
+      select: { userId: true, _count: { select: { replies: true } } },
+    });
+    if (!comment)
+      throw new NotFoundException('This comment is no longer available.');
+    if (comment.userId !== r.user.sub && content.merchant.userId !== r.user.sub)
+      throw new ForbiddenException('You cannot delete this comment.');
+    await this.db.scrollComment.delete({ where: { id: commentId } });
+    return { deleted: 1 + comment._count.replies };
   }
   @Get(':id/watch')
-  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Redirect()
   async watch(@Param('id', ParseUUIDPipe) id: string) {
-    const item = await this.db.merchantContent.findFirst({
-      where: { ...live, id },
-      select: {
-        mediaUrl: true,
-        merchant: { select: { userId: true } },
-        products: {
-          where: { status: 'ACTIVE', quantity: { gt: 0 } },
-          select: { id: true, name: true },
-        },
-      },
-    });
-    if (!item) throw new NotFoundException('Scroll unavailable');
-    const escape = (s: string) =>
-      s
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('"', '&quot;');
-    return (
-      '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Whazzonline Scroll</title><style>body{background:#111;text-align:center;font:16px system-ui}video{width:100%;height:75vh}a{display:block;margin:12px auto;background:#085e55;color:white;padding:16px;border-radius:30px;max-width:400px}</style><video playsinline controls src="' +
-      escape(item.mediaUrl) +
-      '"></video>' +
-      item.products
-        .map(
-          (p) =>
-            '<a href="https://whazzonline.com/marketplace/product/' +
-            encodeURIComponent(item.merchant.userId) +
-            '/' +
-            encodeURIComponent(p.id) +
-            '">Shop ' +
-            escape(p.name) +
-            '</a>',
-        )
-        .join('')
-    );
+    return {
+      url: `https://whazzonline.com/scrolls/${encodeURIComponent(id)}`,
+      statusCode: 302,
+    };
   }
 }
