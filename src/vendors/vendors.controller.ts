@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Param,
   Query,
   Post,
@@ -89,6 +90,17 @@ export class VendorsController {
   @Get(':userId/storefront')
   findStorefront(@Param('userId') userId: string) {
     return this.vendorsService.findStorefront(userId);
+  }
+
+  @Get(':userId/cac-download')
+  @UseGuards(JwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  cacDownload(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.cacDownload(userId);
   }
 
   @Get(':userId/manage-storefront')
@@ -404,7 +416,7 @@ export class VendorsController {
     const banner = files?.banner?.[0];
     const cac = files?.cac?.[0];
     if (!logo && !banner && !cac) {
-      throw new BadRequestException('Select an identity image to upload.');
+      throw new BadRequestException('Select a store image or CAC document to upload.');
     }
 
     const uploaded = [logo, banner, cac].filter(

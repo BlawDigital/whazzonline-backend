@@ -113,8 +113,8 @@ export async function uploadCloudinary(
   });
 }
 
-/** Only our own account and application namespace may be deleted. */
-export async function removeCloudinaryUrl(value?: string | null) {
+/** Only our own account and application namespace may be accessed. */
+function cloudinaryAsset(value?: string | null) {
   if (!value) return;
   let url: URL;
   try {
@@ -122,28 +122,58 @@ export async function removeCloudinaryUrl(value?: string | null) {
   } catch {
     return;
   }
-  const resourceType = url.pathname.startsWith(
-    `/${process.env.CLOUDINARY_CLOUD_NAME}/video/`,
-  )
-    ? 'video'
-    : 'image';
+  const resourceType = /^\/[^/]+\/(image|video|raw)\//.exec(url.pathname)?.[1];
+  if (!resourceType) return;
   const prefix = `/${process.env.CLOUDINARY_CLOUD_NAME}/${resourceType}/`;
   if (url.hostname !== 'res.cloudinary.com' || !url.pathname.startsWith(prefix))
     return;
   const path = url.pathname.slice(prefix.length);
   const type = path.startsWith('authenticated/') ? 'authenticated' : 'upload';
   if (!path.startsWith(`${type}/`)) return;
-  const publicId = path
+  const assetPath = path
     .slice(type.length + 1)
     .replace(/^s--[^/]+--\//, '')
-    .replace(/^v\d+\//, '')
-    .replace(/\.[^./]+$/, '');
+    .replace(/^v\d+\//, '');
+  // Raw public IDs include their file extension, unlike image and video IDs.
+  const publicId =
+    resourceType === 'raw' ? assetPath : assetPath.replace(/\.[^./]+$/, '');
   if (!publicId.startsWith('whazzonline/')) return;
+  return {
+    publicId,
+    resourceType,
+    type,
+    format: /\.([^./]+)$/.exec(assetPath)?.[1] ?? '',
+  };
+}
+
+export function downloadCloudinaryUrl(value: string) {
+  const asset = cloudinaryAsset(value);
+  if (!asset || !['image', 'raw'].includes(asset.resourceType)) {
+    throw new BadRequestException(
+      'This document is not available for download.',
+    );
+  }
+  return cloudinaryClient().utils.private_download_url(
+    asset.publicId,
+    asset.resourceType === 'raw' ? '' : asset.format,
+    {
+      resource_type: asset.resourceType as 'image' | 'raw',
+      type: asset.type as 'authenticated' | 'upload',
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+      attachment: false,
+    },
+  );
+}
+
+export async function removeCloudinaryUrl(value?: string | null) {
+  const asset = cloudinaryAsset(value);
+  if (!asset) return;
+  const { publicId, type, resourceType } = asset;
   await cloudinaryClient()
     .uploader.destroy(publicId, {
       type,
       invalidate: true,
-      ...(resourceType === 'video' ? { resource_type: 'video' } : {}),
+      ...(resourceType !== 'image' ? { resource_type: resourceType } : {}),
     })
     .catch(() => undefined);
 }
@@ -189,7 +219,9 @@ export function cloudinaryImageOptions(
                   sign_url: true,
                   secure: true,
                   version: result.version,
-                  format: result.format,
+                  ...(file.mimetype === 'application/pdf'
+                    ? { resource_type: 'raw' }
+                    : { format: result.format }),
                 })
               : result.secure_url;
             callback(null, { path, filename: result.public_id, size });
@@ -212,18 +244,23 @@ export function cloudinaryImageOptions(
       callback: (error: Error | null, accept: boolean) => void,
     ) => {
       const video = allowVideo && file.fieldname === 'video';
+      const certificate = folder === 'vendors' && file.fieldname === 'cac';
       if (
         !(
           video
             ? ['video/mp4', 'video/webm', 'video/quicktime']
-            : ['image/jpeg', 'image/png', 'image/webp']
+            : certificate
+              ? ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+              : ['image/jpeg', 'image/png', 'image/webp']
         ).includes(file.mimetype)
       )
         return callback(
           new BadRequestException(
             video
               ? 'Use an MP4, WebM, or MOV video.'
-              : 'Only PNG, JPEG, and WebP images are allowed.',
+              : certificate
+                ? 'Use a PDF, PNG, JPEG, or WebP file for your CAC certificate.'
+                : 'Only PNG, JPEG, and WebP images are allowed.',
           ),
           false,
         );
