@@ -180,16 +180,39 @@ describe('Vendor identity multipart uploads', () => {
     expect(saveIdentity).not.toHaveBeenCalled();
   });
 
-  it('rejects a PDF larger than the upload limit', async () => {
+  it('accepts a PDF of exactly the advertised 5 MB limit', async () => {
+    const exact = Buffer.alloc(5 * 1024 * 1024);
+    pdf.copy(exact);
+    const response = await request(app.getHttpServer())
+      .post('/vendors/vendor-user/identity')
+      .attach('cac', exact, {
+        filename: 'certificate.pdf',
+        contentType: 'application/pdf',
+      })
+      .expect(201);
+
+    expect(
+      new URL((response.body as IdentityUploads).cacUrl ?? '').pathname,
+    ).toMatch(/\.pdf$/);
+    expect(saveIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a PDF larger than the upload limit with an actionable message', async () => {
     const oversized = Buffer.alloc(5 * 1024 * 1024 + 1);
     pdf.copy(oversized);
-    await request(app.getHttpServer())
+    const response = await request(app.getHttpServer())
       .post('/vendors/vendor-user/identity')
       .attach('cac', oversized, {
         filename: 'large.pdf',
         contentType: 'application/pdf',
       })
       .expect(413);
+    expect(response.body).toEqual({
+      statusCode: 413,
+      error: 'Payload Too Large',
+      message:
+        'Each file must be 5 MB or smaller. Choose a smaller file and try again.',
+    });
     expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
     expect(saveIdentity).not.toHaveBeenCalled();
   });

@@ -13,6 +13,7 @@ import {
   Put,
   UploadedFiles,
   Req,
+  UseFilters,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
@@ -37,6 +38,7 @@ import {
   removeUploadedFiles,
   vendorUploadOptions,
 } from './vendor-upload.config';
+import { VendorUploadSizeFilter } from './vendor-upload.filter';
 import { VendorsService } from './vendors.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
@@ -357,6 +359,7 @@ export class VendorsController {
 
   @Post(':userId/representative-photo')
   @UseGuards(JwtAuthGuard)
+  @UseFilters(VendorUploadSizeFilter)
   @UseInterceptors(
     FileFieldsInterceptor(
       [{ name: 'photo', maxCount: 1 }],
@@ -391,6 +394,7 @@ export class VendorsController {
 
   @Post(':userId/identity')
   @UseGuards(JwtAuthGuard)
+  @UseFilters(VendorUploadSizeFilter)
   @UseInterceptors(
     FileFieldsInterceptor(
       [

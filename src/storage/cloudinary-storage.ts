@@ -184,23 +184,26 @@ export function cloudinaryImageOptions(
   maxMB = 5,
   allowVideo = false,
 ) {
+  const maxBytes = maxMB * 1024 * 1024;
   const storage: StorageEngine = {
     _handleFile(_request, file, callback) {
       const chunks: Buffer[] = [];
       let size = 0;
       file.stream.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size <= maxMB * 1024 * 1024) chunks.push(chunk);
+        if (size <= maxBytes) chunks.push(chunk);
       });
       file.stream.on('error', callback);
       file.stream.on('end', () => {
         if (
           (file.stream as NodeJS.ReadableStream & { truncated?: boolean })
             .truncated ||
-          size > maxMB * 1024 * 1024
+          size > maxBytes
         )
           return callback(
-            new BadRequestException(`Files must be at most ${maxMB} MB.`),
+            new BadRequestException(
+              `Each file must be ${maxMB} MB or smaller. Choose a smaller file and try again.`,
+            ),
           );
         const privateAsset =
           folder === 'chat' ||
@@ -237,7 +240,7 @@ export function cloudinaryImageOptions(
   };
   return {
     storage,
-    limits: { fileSize: maxMB * 1024 * 1024, files },
+    limits: { fileSize: maxBytes + 1, files },
     fileFilter: (
       _request: unknown,
       file: Express.Multer.File,
