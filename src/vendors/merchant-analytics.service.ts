@@ -3,31 +3,30 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import { PrismaService } from 'prisma/prisma.service';
 import {
   storedVariants,
   variantIndex,
   variantValues,
 } from '../common/product-options';
-import { normalizeOrderStatus } from '../commerce/order-status';
+import {
+  analyticsCustomerId,
+  analyticsStatus,
+  paidAnalyticsOrderWhere,
+} from './analytics-orders';
 import type {
   AnalyticsDay,
   AnalyticsOrderStatus,
   AnalyticsProduct,
   MerchantAnalytics,
 } from './analytics.types';
+import { CustomerAnalyticsService } from './customer-analytics.service';
 import { MerchantAnalyticsQueryDto } from './dto/merchant-analytics-query.dto';
+
+export { analyticsStatus } from './analytics-orders';
 
 const DAY = 86_400_000;
 const LOW_STOCK_THRESHOLD = 5;
-const excludedStatuses = [
-  'rejected',
-  'cancelled',
-  'canceled',
-  'returned',
-  'refunded',
-];
 const isoDay = (date: Date) => date.toISOString().slice(0, 10);
 
 export function analyticsRange(
@@ -80,16 +79,6 @@ function daysInRange(from: string, days: number): AnalyticsDay[] {
   }));
 }
 
-export function analyticsStatus(status: string): AnalyticsOrderStatus {
-  const normalized = normalizeOrderStatus(status);
-  if (['rejected', 'returned', 'refunded'].includes(normalized))
-    return 'returned_or_cancelled';
-  if (normalized === 'delivered') return 'delivered';
-  if (normalized === 'out_for_delivery') return 'out_for_delivery';
-  if (['processing', 'ready'].includes(normalized)) return 'processing';
-  return 'new';
-}
-
 function specifications(value: unknown): Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(
@@ -101,7 +90,10 @@ function specifications(value: unknown): Record<string, string> {
 
 @Injectable()
 export class MerchantAnalyticsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly customerAnalytics: CustomerAnalyticsService,
+  ) {}
 
   async snapshot(
     userId: string,
@@ -116,40 +108,9 @@ export class MerchantAnalyticsService {
     if (!profile) throw new NotFoundException('Vendor profile not found.');
 
     // A direct invoice settles independently of the other merchants in a mixed order.
-    const paidOrderWhere = {
-      createdAt: { lt: range.endExclusive },
-      AND: [
-        {
-          OR: [
-            { invoices: { some: { vendorId: userId, status: 'PAID' } } },
-            { invoices: { none: { vendorId: userId } }, paymentStatus: 'paid' },
-          ],
-        },
-        {
-          OR: [
-            {
-              fulfillments: {
-                some: {
-                  vendorId: userId,
-                  status: {
-                    notIn: excludedStatuses,
-                    mode: 'insensitive' as const,
-                  },
-                },
-              },
-            },
-            {
-              fulfillments: { none: { vendorId: userId } },
-              status: {
-                notIn: excludedStatuses,
-                mode: 'insensitive' as const,
-              },
-            },
-          ],
-        },
-      ],
-    };
-    const [products, orders, lastSales, ratings, wallet] = await Promise.all([
+    const paidOrderWhere = paidAnalyticsOrderWhere(userId, range.endExclusive);
+    const [products, orders, lastSales, ratings, wallet, customerAnalytics] =
+      await Promise.all([
       this.prisma.product.findMany({
         where: { vendorProfileId: profile.id, status: { not: 'DELETED' } },
         include: {
@@ -223,6 +184,7 @@ export class MerchantAnalyticsService {
           },
         },
       }),
+      this.customerAnalytics.snapshot(userId, profile.id, range),
     ]);
 
     const salesTrend = daysInRange(range.from, range.days);
@@ -280,13 +242,7 @@ export class MerchantAnalyticsService {
           .filter(Boolean)
           .join(' ') || 'Guest customer';
       // Hash guest contact identifiers so no email/phone is included in analytics payloads.
-      const guestKey =
-        order.guestEmail?.trim().toLowerCase() ||
-        order.guestPhone?.trim() ||
-        order.id;
-      const customerKey =
-        order.userId ??
-        `guest-${createHash('sha256').update(guestKey).digest('hex').slice(0, 24)}`;
+      const customerKey = analyticsCustomerId(order);
       if (current) {
         currentOrders.push({
           id: order.id,
@@ -534,6 +490,7 @@ export class MerchantAnalyticsService {
       customers: [...customerStats.values()].sort(
         (a, b) => b.totalSpent - a.totalSpent || a.id.localeCompare(b.id),
       ),
+      customerAnalytics,
       payout: {
         pendingAmount:
           wallet?.transactions.reduce(

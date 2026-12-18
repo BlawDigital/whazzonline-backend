@@ -97,7 +97,78 @@ export type AnalyticsProduct = {
   };
 };
 
+export type AnalyticsCustomerReview = {
+  id: string;
+  customerId: string;
+  customerName: string;
+  productName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+};
+
+export type AnalyticsCustomerOrder = {
+  id: string;
+  displayId: string;
+  createdAt: string;
+  amount: number;
+  status: AnalyticsOrderStatus;
+  deliveryFee: number | null;
+  items: { id: string; name: string; quantity: number; unitPrice: number }[];
+};
+
+export type AnalyticsCustomer = {
+  id: string;
+  userId: string | null;
+  name: string;
+  avatarUrl: string | null;
+  city: string | null;
+  state: string | null;
+  memberSince: string | null;
+  firstOrderAt: string;
+  lastOrderAt: string;
+  orders: number;
+  totalSpent: number;
+  periodOrders: number;
+  periodSpent: number;
+  isTopBuyer: boolean;
+  orderHistory: AnalyticsCustomerOrder[];
+  mostPurchased: { name: string; units: number }[];
+  reviews: AnalyticsCustomerReview[];
+};
+
+export type CustomerAnalytics = {
+  summary: {
+    totalCustomers: number;
+    newCustomers: number;
+    returningCustomers: number;
+    buyers: number;
+    previousBuyers: number;
+    averageSpend: number;
+    repeatRate: number;
+  };
+  growth: { date: string; newCustomers: number; returningCustomers: number }[];
+  customers: AnalyticsCustomer[];
+  locations: { city: string; customers: number; orders: number }[];
+  engagement: {
+    followers: number | null;
+    newFollowers: number | null;
+    lovedOrSaved: number | null;
+    loyaltyPoints: number | null;
+    redeemedPoints: number | null;
+    endorsements: number | null;
+    newEndorsements: number | null;
+  };
+  feedback: {
+    averageRating: number | null;
+    reviewCount: number;
+    reviews: AnalyticsCustomerReview[];
+    needsResponse: { id: string; customerId: string; customerName: string; orderId: string; label: string }[];
+  };
+};
+
 export type MerchantAnalytics = {
+  customerAnalytics?: CustomerAnalytics;
   updatedAt: string;
   currency: 'NGN';
   range: {

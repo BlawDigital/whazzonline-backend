@@ -6,6 +6,7 @@ import { StoreCommunityService } from './store-community.service';
 import { VendorsService } from './vendors.service';
 import { MerchantAnalyticsController } from './merchant-analytics.controller';
 import { MerchantAnalyticsService } from './merchant-analytics.service';
+import { CustomerAnalyticsService } from './customer-analytics.service';
 
 @Module({
   controllers: [
@@ -13,6 +14,11 @@ import { MerchantAnalyticsService } from './merchant-analytics.service';
     SharingController,
     MerchantAnalyticsController,
   ],
-  providers: [VendorsService, StoreCommunityService, MerchantAnalyticsService],
+  providers: [
+    VendorsService,
+    StoreCommunityService,
+    MerchantAnalyticsService,
+    CustomerAnalyticsService,
+  ],
 })
 export class VendorsModule {}

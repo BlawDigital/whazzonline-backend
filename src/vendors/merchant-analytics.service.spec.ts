@@ -84,7 +84,11 @@ describe('MerchantAnalyticsService', () => {
     productReview: { groupBy: jest.fn() },
     wallet: { findUnique: jest.fn() },
   };
-  const service = new MerchantAnalyticsService(prisma as never);
+  const customerAnalytics = { snapshot: jest.fn() };
+  const service = new MerchantAnalyticsService(
+    prisma as never,
+    customerAnalytics as never,
+  );
   beforeEach(() => {
     jest.resetAllMocks();
     prisma.vendorProfile.findUnique.mockResolvedValue({ id: 'profile-1' });
@@ -93,6 +97,35 @@ describe('MerchantAnalyticsService', () => {
     prisma.commerceOrderItem.groupBy.mockResolvedValue([]);
     prisma.productReview.groupBy.mockResolvedValue([]);
     prisma.wallet.findUnique.mockResolvedValue(null);
+    customerAnalytics.snapshot.mockResolvedValue({
+      summary: {
+        totalCustomers: 0,
+        newCustomers: 0,
+        returningCustomers: 0,
+        buyers: 0,
+        previousBuyers: 0,
+        averageSpend: 0,
+        repeatRate: 0,
+      },
+      growth: [],
+      customers: [],
+      locations: [],
+      engagement: {
+        followers: null,
+        newFollowers: null,
+        lovedOrSaved: null,
+        loyaltyPoints: null,
+        redeemedPoints: null,
+        endorsements: null,
+        newEndorsements: null,
+      },
+      feedback: {
+        averageRating: null,
+        reviewCount: 0,
+        reviews: [],
+        needsResponse: [],
+      },
+    });
   });
 
   it('scopes every source to the owner and uses seller lines rather than the mixed order total', async () => {
@@ -289,6 +322,22 @@ describe('MerchantAnalyticsService', () => {
     expect(JSON.stringify(result)).not.toContain('@example.com');
   });
 
+  it('includes customer analytics scoped to the seller and range through endExclusive', async () => {
+    const range = analyticsRange(query);
+    await service.snapshot('seller-1', query);
+    expect(customerAnalytics.snapshot).toHaveBeenCalledWith(
+      'seller-1',
+      'profile-1',
+      expect.objectContaining({
+        start: range.start,
+        endExclusive: range.endExclusive,
+        previousStart: range.previousStart,
+        from: range.from,
+        days: range.days,
+      }),
+    );
+  });
+
   it('rejects accounts without a vendor profile before fetching store data', async () => {
     prisma.vendorProfile.findUnique.mockResolvedValue(null);
     await expect(service.snapshot('buyer', query)).rejects.toThrow(
@@ -312,7 +361,11 @@ describe('merchant analytics boundary', () => {
   });
   it('blocks another owner before calling the service', () => {
     const analytics = { snapshot: jest.fn() };
-    const controller = new MerchantAnalyticsController(analytics as never);
+    const customers = { conversation: jest.fn() };
+    const controller = new MerchantAnalyticsController(
+      analytics as never,
+      customers as never,
+    );
     expect(() =>
       controller.get(
         { user: { sub: 'other' } } as AuthenticatedRequest,
@@ -321,6 +374,14 @@ describe('merchant analytics boundary', () => {
       ),
     ).toThrow(ForbiddenException);
     expect(analytics.snapshot).not.toHaveBeenCalled();
+    expect(() =>
+      controller.conversation(
+        { user: { sub: 'other' } } as AuthenticatedRequest,
+        'seller-1',
+        'buyer-1',
+      ),
+    ).toThrow(ForbiddenException);
+    expect(customers.conversation).not.toHaveBeenCalled();
   });
 
   it('validates calendar dates and rejects reversed and excessive ranges', () => {
