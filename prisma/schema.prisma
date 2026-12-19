@@ -44,6 +44,7 @@ enum PhoneOtpPurpose {
 model User {
   scrollLikes ScrollLike[]
   scrollComments ScrollComment[]
+  scrollCommentLikes ScrollCommentLike[]
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -958,9 +959,22 @@ model ScrollComment {
   contentId String
   userId String
   body String
+  parentId String?
+  parent ScrollComment? @relation("ScrollCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies ScrollComment[] @relation("ScrollCommentReplies")
+  likes ScrollCommentLike[]
   content MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@index([contentId, createdAt])
+  @@index([userId])
+  @@index([parentId, createdAt])
+}
+model ScrollCommentLike {
+  commentId String
+  userId String
+  comment ScrollComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([commentId, userId])
   @@index([userId])
 }
 model MerchantContent {

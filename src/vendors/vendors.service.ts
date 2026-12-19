@@ -27,6 +27,7 @@ import { UpdateStorefrontContentDto } from './dto/update-storefront-content.dto'
 import { UpdateVendorProductDto } from './dto/update-vendor-product.dto';
 import { removeVendorUploadUrl } from './vendor-upload.config';
 import { vendorFinanceConfig } from './vendor-finance.config';
+import { downloadCloudinaryUrl } from '../storage/cloudinary-storage';
 
 const SIZE_VARIANTS = new Set(['xs', 's', 'm', 'l', 'xl', 'xxl']);
 const PAYSTACK_BANK_PAGE_SIZE = 100;
@@ -303,6 +304,14 @@ export class VendorsService {
     });
     if (!profile) throw new NotFoundException('Vendor profile not found.');
     return profile;
+  }
+
+  async cacDownload(userId: string) {
+    const profile = await this.findProfile(userId);
+    if (!profile.cacUrl) {
+      throw new NotFoundException('No CAC certificate has been uploaded.');
+    }
+    return { url: downloadCloudinaryUrl(profile.cacUrl) };
   }
 
   async findStorefront(userId: string, manage = false) {
@@ -1082,7 +1091,7 @@ export class VendorsService {
     });
     if (!existing) {
       throw new NotFoundException(
-        'Save the vendor profile before uploading images.',
+        'Save your store details before uploading files.',
       );
     }
 

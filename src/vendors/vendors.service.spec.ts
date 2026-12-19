@@ -44,6 +44,57 @@ describe('VendorsService', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
+  describe('CAC download links', () => {
+    const originalEnvironment = { ...process.env };
+
+    beforeEach(() => {
+      process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
+      process.env.CLOUDINARY_API_KEY = 'test-key';
+      process.env.CLOUDINARY_API_SECRET = 'test-secret';
+    });
+
+    afterEach(() => {
+      process.env = { ...originalEnvironment };
+    });
+
+    it('signs a fresh PDF download without changing the stored canonical URL', async () => {
+      const canonicalUrl =
+        'https://res.cloudinary.com/test-cloud/raw/authenticated/s--old-signature--/v123/whazzonline/vendors/certificate.pdf';
+      const profile = { id: 'profile-id', cacUrl: canonicalUrl };
+      prisma.user.findUnique.mockResolvedValue({ role: 'BUSINESS' });
+      prisma.vendorProfile.findUnique.mockResolvedValue(profile);
+
+      const result = await service.cacDownload('vendor-id');
+      const url = new URL(result.url);
+      expect(url.origin).toBe('https://api.cloudinary.com');
+      expect(url.pathname).toBe('/v1_1/test-cloud/raw/download');
+      expect(url.searchParams.get('public_id')).toBe(
+        'whazzonline/vendors/certificate.pdf',
+      );
+      expect(url.searchParams.get('type')).toBe('authenticated');
+      expect(url.searchParams.get('signature')).toBeTruthy();
+      expect(profile.cacUrl).toBe(canonicalUrl);
+      expect(prisma.vendorProfile.update).not.toHaveBeenCalled();
+    });
+
+    it('reports that the CAC certificate has not been uploaded', async () => {
+      prisma.user.findUnique.mockResolvedValue({ role: 'BUSINESS' });
+      prisma.vendorProfile.findUnique.mockResolvedValue({ cacUrl: null });
+      await expect(service.cacDownload('vendor-id')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(prisma.vendorProfile.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects buyer accounts before looking up a CAC certificate', async () => {
+      prisma.user.findUnique.mockResolvedValue({ role: 'CUSTOMER' });
+      await expect(service.cacDownload('buyer-id')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(prisma.vendorProfile.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   it('uses safe defaults for optional product fields when called directly', async () => {
     prisma.user.findUnique.mockResolvedValue({ role: 'VENDOR' });
     prisma.vendorProfile.findUnique.mockResolvedValue({

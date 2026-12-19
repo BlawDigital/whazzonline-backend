@@ -14,6 +14,8 @@ describe('MarketplaceService', () => {
             _count: { trustReviews: 1 },
             bannerUrl: null,
             category: 'Fashion',
+            createdAt: new Date('2026-12-10T10:00:00.000Z'),
+            reviewStatus: 'APPROVED',
             city: 'Ikeja',
             description: 'A verified fashion seller.',
             logoUrl: null,
@@ -44,6 +46,10 @@ describe('MarketplaceService', () => {
 
     expect(result.vendors[0]).toMatchObject({
       id: 'vendor-id',
+      city: 'Ikeja',
+      state: 'Lagos',
+      createdAt: '2026-12-10T10:00:00.000Z',
+      verified: true,
       trustReviewCount: 1,
       trustReviews: [
         {
@@ -52,5 +58,18 @@ describe('MarketplaceService', () => {
         },
       ],
     });
+    expect(prisma.vendorProfile.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { setupCompleted: true, user: { isActive: true } },
+      }),
+    );
+    expect(prisma.product.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: 'ACTIVE',
+          vendorProfile: { setupCompleted: true, user: { isActive: true } },
+        },
+      }),
+    );
   });
 });

@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Param,
   Query,
   Post,
@@ -12,6 +13,7 @@ import {
   Put,
   UploadedFiles,
   Req,
+  UseFilters,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
@@ -36,6 +38,7 @@ import {
   removeUploadedFiles,
   vendorUploadOptions,
 } from './vendor-upload.config';
+import { VendorUploadSizeFilter } from './vendor-upload.filter';
 import { VendorsService } from './vendors.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
@@ -89,6 +92,17 @@ export class VendorsController {
   @Get(':userId/storefront')
   findStorefront(@Param('userId') userId: string) {
     return this.vendorsService.findStorefront(userId);
+  }
+
+  @Get(':userId/cac-download')
+  @UseGuards(JwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  cacDownload(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.cacDownload(userId);
   }
 
   @Get(':userId/manage-storefront')
@@ -345,6 +359,7 @@ export class VendorsController {
 
   @Post(':userId/representative-photo')
   @UseGuards(JwtAuthGuard)
+  @UseFilters(VendorUploadSizeFilter)
   @UseInterceptors(
     FileFieldsInterceptor(
       [{ name: 'photo', maxCount: 1 }],
@@ -379,6 +394,7 @@ export class VendorsController {
 
   @Post(':userId/identity')
   @UseGuards(JwtAuthGuard)
+  @UseFilters(VendorUploadSizeFilter)
   @UseInterceptors(
     FileFieldsInterceptor(
       [
@@ -404,7 +420,7 @@ export class VendorsController {
     const banner = files?.banner?.[0];
     const cac = files?.cac?.[0];
     if (!logo && !banner && !cac) {
-      throw new BadRequestException('Select an identity image to upload.');
+      throw new BadRequestException('Select a store image or CAC document to upload.');
     }
 
     const uploaded = [logo, banner, cac].filter(
