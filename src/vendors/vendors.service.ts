@@ -20,6 +20,7 @@ import {
   CreateOfferDto,
   CreateOfferType,
 } from './dto/create-offer.dto';
+import type { UpdateOfferDto } from './dto/update-offer.dto';
 import { SaveVendorBankDto } from './dto/save-vendor-bank.dto';
 import { SaveVendorProfileDto } from './dto/save-vendor-profile.dto';
 import { SubmitVendorProfileDto } from './dto/submit-vendor-profile.dto';
@@ -835,6 +836,47 @@ export class VendorsService {
       }
     }
     throw new BadRequestException('The offer changed. Please try again.');
+  }
+
+  async updateOffer(userId: string, offerId: string, dto: UpdateOfferDto) {
+    await this.requireVendorUser(userId);
+    const { count } = await this.prisma.offer.updateMany({
+      where: {
+        id: offerId,
+        vendorProfile: { userId, user: { isActive: true } },
+        status: { in: ['ACTIVE', 'SCHEDULED'] },
+        endsAt: { gt: new Date() },
+      },
+      data: {
+        name: dto.name.trim(),
+        ...(dto.description !== undefined
+          ? { description: dto.description?.trim() || null }
+          : {}),
+      },
+    });
+    if (!count) {
+      throw new NotFoundException('This offer is no longer available to edit.');
+    }
+    return { id: offerId };
+  }
+
+  async endOffer(userId: string, offerId: string) {
+    await this.requireVendorUser(userId);
+    const now = new Date();
+    const { count } = await this.prisma.offer.updateMany({
+      where: {
+        id: offerId,
+        vendorProfile: { userId, user: { isActive: true } },
+        status: { in: ['ACTIVE', 'SCHEDULED'] },
+        startsAt: { lte: now },
+        endsAt: { gt: now },
+      },
+      data: { status: 'ENDED', endsAt: now },
+    });
+    if (!count) {
+      throw new NotFoundException('This offer is not active.');
+    }
+    return { id: offerId, status: 'ENDED', endsAt: now };
   }
 
   private async requireOwnedProduct(userId: string, productId: string) {

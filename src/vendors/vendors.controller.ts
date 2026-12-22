@@ -6,7 +6,9 @@ import {
   ForbiddenException,
   Get,
   Header,
+  HttpCode,
   Param,
+  ParseUUIDPipe,
   Query,
   Post,
   Patch,
@@ -28,6 +30,7 @@ import {
   ReviewVoteDto,
 } from './dto/store-community.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
+import { UpdateOfferDto } from './dto/update-offer.dto';
 import { ResolveVendorBankDto, SaveVendorBankDto } from './dto/save-vendor-bank.dto';
 import { SaveVendorProfileDto } from './dto/save-vendor-profile.dto';
 import { SubmitVendorProfileDto } from './dto/submit-vendor-profile.dto';
@@ -251,6 +254,30 @@ export class VendorsController {
     if (request.user.sub !== userId)
       throw new ForbiddenException('You can only manage your own offers.');
     return this.vendorsService.createOffer(userId, dto, offerId);
+  }
+
+  @Patch(':userId/offers/:offerId')
+  @UseGuards(JwtAuthGuard)
+  updateOffer(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+    @Param('offerId', ParseUUIDPipe) offerId: string,
+    @Body() dto: UpdateOfferDto,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.updateOffer(userId, offerId, dto);
+  }
+
+  @Post(':userId/offers/:offerId/end')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  endOffer(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+    @Param('offerId', ParseUUIDPipe) offerId: string,
+  ) {
+    this.requireOwner(request, userId);
+    return this.vendorsService.endOffer(userId, offerId);
   }
 
   @Post(':userId/offers/media')

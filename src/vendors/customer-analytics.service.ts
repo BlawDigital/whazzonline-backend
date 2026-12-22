@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from 'prisma/prisma.service';
 import { existingOrNewThread } from '../messaging/conversation-thread';
 import {
@@ -61,9 +65,14 @@ const customerName = (order: {
 export class CustomerAnalyticsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async conversation(userId: string, customerId: string): Promise<{ id: string }> {
+  async conversation(
+    userId: string,
+    customerId: string,
+  ): Promise<{ id: string }> {
     if (customerId.startsWith('guest-')) {
-      throw new BadRequestException('Guest customers do not have account conversations.');
+      throw new BadRequestException(
+        'Guest customers do not have account conversations.',
+      );
     }
     const profile = await this.prisma.vendorProfile.findUnique({
       where: { userId },
@@ -81,11 +90,16 @@ export class CustomerAnalyticsService {
           status: true,
           paymentStatus: true,
           invoices: { where: { vendorId: userId }, select: { status: true } },
-          fulfillments: { where: { vendorId: userId }, select: { status: true } },
+          fulfillments: {
+            where: { vendorId: userId },
+            select: { status: true },
+          },
         },
       });
       if (!orders.some(analyticsOrderEligible)) {
-        throw new NotFoundException('Customer with an eligible paid purchase not found.');
+        throw new NotFoundException(
+          'Customer with an eligible paid purchase not found.',
+        );
       }
       const thread = await existingOrNewThread(tx, customerId, profile.id);
       return { id: thread.id };
@@ -97,119 +111,162 @@ export class CustomerAnalyticsService {
     profileId: string,
     range: CustomerAnalyticsRange,
   ): Promise<CustomerAnalytics> {
-    const [orders, productReviews, issues, returns, productLikes, contacts, endorsements, newEndorsements] =
-      await Promise.all([
-        this.prisma.commerceOrder.findMany({
-          where: paidAnalyticsOrderWhere(userId, range.endExclusive),
-          include: {
-            items: { where: { vendorId: userId } },
-            fulfillments: {
-              where: { vendorId: userId },
-              select: { status: true },
+    const [
+      orders,
+      productReviews,
+      issues,
+      returns,
+      productLikes,
+      contacts,
+      endorsements,
+      outreach,
+      messages,
+    ] = await Promise.all([
+      this.prisma.commerceOrder.findMany({
+        where: paidAnalyticsOrderWhere(userId, range.endExclusive),
+        include: {
+          items: { where: { vendorId: userId } },
+          fulfillments: {
+            where: { vendorId: userId },
+            select: { status: true },
+          },
+          invoices: {
+            where: { vendorId: userId },
+            select: { status: true, deliveryFee: true },
+          },
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              avatarUrl: true,
+              city: true,
+              state: true,
+              createdAt: true,
             },
-            invoices: {
-              where: { vendorId: userId },
-              select: { status: true, deliveryFee: true },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.productReview.findMany({
+        where: {
+          product: { vendorProfileId: profileId },
+          createdAt: { lt: range.endExclusive },
+        },
+        select: {
+          id: true,
+          userId: true,
+          productId: true,
+          mediaUrl: true,
+          mediaType: true,
+          rating: true,
+          comment: true,
+          createdAt: true,
+          product: { select: { name: true } },
+          user: { select: { firstName: true, lastName: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.orderIssue.findMany({
+        where: {
+          itemId: { not: null },
+          createdAt: { lt: range.endExclusive },
+          order: { items: { some: { vendorId: userId } } },
+        },
+        select: {
+          id: true,
+          orderId: true,
+          itemId: true,
+          type: true,
+          status: true,
+          createdAt: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.returnRequest.findMany({
+        where: {
+          createdAt: { lt: range.endExclusive },
+          items: { some: { orderItem: { vendorId: userId } } },
+        },
+        select: {
+          id: true,
+          orderId: true,
+          reason: true,
+          status: true,
+          items: {
+            select: { orderItem: { select: { id: true, vendorId: true } } },
+          },
+          createdAt: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.productLike.findMany({
+        where: {
+          product: { vendorProfileId: profileId },
+          createdAt: { lt: range.endExclusive },
+        },
+        select: { userId: true, createdAt: true },
+      }),
+      this.prisma.merchantContact.findMany({
+        where: {
+          merchantId: profileId,
+          createdAt: { lt: range.endExclusive },
+        },
+        select: { userId: true, createdAt: true },
+      }),
+      this.prisma.vendorTrustReview.findMany({
+        where: {
+          vendorProfileId: profileId,
+          createdAt: { lt: range.endExclusive },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          orderId: true,
+          reason: true,
+          createdAt: true,
+          reviewer: {
+            select: {
+              firstName: true,
+              lastName: true,
+              vendorProfile: { select: { id: true } },
             },
-            user: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                avatarUrl: true,
-                city: true,
-                state: true,
-                createdAt: true,
-              },
-            },
           },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.productReview.findMany({
-          where: {
-            product: { vendorProfileId: profileId },
-            createdAt: { lt: range.endExclusive },
-          },
-          select: {
-            id: true,
-            userId: true,
-            rating: true,
-            comment: true,
-            createdAt: true,
-            product: { select: { name: true } },
-            user: { select: { firstName: true, lastName: true } },
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.orderIssue.findMany({
-          where: {
-            status: {
-              notIn: CLOSED_ISSUE_STATUSES,
-              mode: 'insensitive',
-            },
-            itemId: { not: null },
-            createdAt: { lt: range.endExclusive },
-            order: { items: { some: { vendorId: userId } } },
-          },
-          select: {
-            id: true,
-            orderId: true,
-            itemId: true,
-            type: true,
-            status: true,
-            createdAt: true,
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.returnRequest.findMany({
-          where: {
-            status: {
-              notIn: CLOSED_RETURN_STATUSES,
-              mode: 'insensitive',
-            },
-            createdAt: { lt: range.endExclusive },
-            items: { some: { orderItem: { vendorId: userId } } },
-          },
-          select: {
-            id: true,
-            orderId: true,
-            reason: true,
-            status: true,
-            items: {
-              select: { orderItem: { select: { id: true, vendorId: true } } },
-            },
-            createdAt: true,
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.productLike.findMany({
-          where: {
-            product: { vendorProfileId: profileId },
-            createdAt: { lt: range.endExclusive },
-          },
-          select: { userId: true },
-          distinct: ['userId'],
-        }),
-        this.prisma.merchantContact.findMany({
-          where: {
-            merchantId: profileId,
-            createdAt: { lt: range.endExclusive },
-          },
-          select: { userId: true, createdAt: true },
-        }),
-        this.prisma.vendorTrustReview.count({
-          where: {
-            vendorProfileId: profileId,
-            createdAt: { lt: range.endExclusive },
-          },
-        }),
-        this.prisma.vendorTrustReview.count({
-          where: {
-            vendorProfileId: profileId,
-            createdAt: { gte: range.start, lt: range.endExclusive },
-          },
-        }),
-      ]);
+        },
+      }),
+      // Only messages explicitly linked to a review or endorsement can be displayed.
+      this.prisma.chatMessage.findMany({
+        where: {
+          conversation: { vendorProfileId: profileId },
+          senderUserId: userId,
+          createdAt: { lt: range.endExclusive },
+          OR: [
+            { clientMessageId: { startsWith: 'review-reply:' } },
+            { clientMessageId: { startsWith: 'endorsement-request:' } },
+          ],
+        },
+        select: {
+          id: true,
+          clientMessageId: true,
+          text: true,
+          createdAt: true,
+          conversation: { select: { buyerUserId: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.chatMessage.findMany({
+        where: {
+          conversation: { vendorProfileId: profileId },
+          createdAt: { gte: range.previousStart, lt: range.endExclusive },
+          OR: [
+            { clientMessageId: null },
+            { clientMessageId: { not: { startsWith: 'order-update:' } } },
+          ],
+        },
+        select: { conversationId: true, senderUserId: true, createdAt: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
 
     type CustomerAccumulator = AnalyticsCustomer & {
       firstOrderDate: Date;
@@ -219,6 +276,8 @@ export class CustomerAnalyticsService {
       firstPeriodOrderAt: Date | null;
     };
     const customers = new Map<string, CustomerAccumulator>();
+    const purchases = new Map<string, { id: string; createdAt: Date }[]>();
+    const delivered = new Map<string, string>();
     const sellerItemIds = new Set<string>();
     const eligibleOrders = new Map<
       string,
@@ -238,7 +297,16 @@ export class CustomerAnalyticsService {
       const current = order.createdAt >= range.start;
       const previous =
         order.createdAt >= range.previousStart && order.createdAt < range.start;
-      for (const item of order.items) sellerItemIds.add(item.id);
+      if (order.userId && order.status === 'delivered')
+        delivered.set(order.id, order.userId);
+      for (const item of order.items) {
+        sellerItemIds.add(item.id);
+        if (!order.userId || !item.productId) continue;
+        const key = order.userId + ':' + item.productId;
+        const history = purchases.get(key) ?? [];
+        history.push({ id: order.id, createdAt: order.createdAt });
+        purchases.set(key, history);
+      }
 
       let customer = customers.get(id);
       if (!customer) {
@@ -299,10 +367,55 @@ export class CustomerAnalyticsService {
       }
     }
 
+    const endorsementDetails: NonNullable<
+      CustomerAnalytics['engagement']['endorsementDetails']
+    > = endorsements.map(({ id, orderId, reviewer, reason, createdAt }) => ({
+      id,
+      orderId,
+      reason,
+      createdAt: createdAt.toISOString(),
+      status: 'Confirmed',
+      reviewerName:
+        [reviewer.firstName, reviewer.lastName].filter(Boolean).join(' ') ||
+        'Customer',
+      source: reviewer.vendorProfile
+        ? 'Merchant endorsement'
+        : 'Customer endorsement',
+    }));
+    for (const endorsement of endorsements)
+      delivered.delete(endorsement.orderId);
+    const replies = new Map<string, (typeof outreach)[number]>();
+    for (const message of outreach) {
+      const [kind, target] = message.clientMessageId?.split(':') ?? [];
+      if (!target || !message.text) continue;
+      const buyer = message.conversation.buyerUserId;
+      if (kind === 'review-reply') {
+        const key = buyer + ':' + target;
+        if (!replies.has(key)) replies.set(key, message);
+      } else if (
+        kind === 'endorsement-request' &&
+        delivered.get(target) === buyer
+      ) {
+        delivered.delete(target);
+        endorsementDetails.push({
+          id: message.id,
+          orderId: target,
+          createdAt: message.createdAt.toISOString(),
+          reviewerName: customers.get(buyer)?.name ?? 'Customer',
+          status: 'Pending',
+          reason: message.text,
+          source: 'Customer endorsement',
+        });
+      }
+    }
     const reviewsByCustomer = new Map<string, AnalyticsCustomerReview[]>();
     const feedbackReviews: AnalyticsCustomerReview[] = productReviews
       .filter((review) => review.createdAt < range.endExclusive)
       .map((review) => {
+        const purchase = purchases
+          .get(review.userId + ':' + review.productId)
+          ?.find((order) => order.createdAt <= review.createdAt);
+        const reply = replies.get(review.userId + ':' + review.id);
         const mapped: AnalyticsCustomerReview = {
           id: review.id,
           customerId: review.userId,
@@ -311,6 +424,18 @@ export class CustomerAnalyticsService {
               .filter(Boolean)
               .join(' ') || 'Customer',
           productName: review.product.name,
+          productId: review.productId,
+          mediaUrl: review.mediaUrl,
+          mediaType: review.mediaType,
+          verifiedPurchase: Boolean(purchase),
+          orderDisplayId: purchase?.id.slice(0, 8).toUpperCase() ?? null,
+          storeReply:
+            reply?.text && reply.createdAt >= review.createdAt
+              ? {
+                  comment: reply.text,
+                  createdAt: reply.createdAt.toISOString(),
+                }
+              : null,
           rating: review.rating,
           comment: review.comment,
           createdAt: review.createdAt.toISOString(),
@@ -319,8 +444,7 @@ export class CustomerAnalyticsService {
         if (list) list.push(mapped);
         else reviewsByCustomer.set(review.userId, [mapped]);
         return mapped;
-      },
-    );
+      });
 
     const customerList = [...customers.values()].map((customer) => {
       const {
@@ -395,7 +519,10 @@ export class CustomerAnalyticsService {
       }
     }
 
-    const locations = new Map<string, { city: string; customers: number; orders: number }>();
+    const locations = new Map<
+      string,
+      { city: string; customers: number; orders: number }
+    >();
     for (const customer of customerList) {
       const city = customer.city?.trim();
       if (!city) continue;
@@ -405,14 +532,71 @@ export class CustomerAnalyticsService {
       locations.set(city, entry);
     }
 
+    const loveTrend = growth.map(({ date }) => ({ date, total: 0 }));
+    const lovesByDay = new Map(loveTrend.map((day) => [day.date, day]));
+    let newLoves = 0;
+    for (const like of productLikes) {
+      if (like.createdAt < range.start) continue;
+      const day = lovesByDay.get(isoDay(like.createdAt));
+      if (day) {
+        day.total += 1;
+        newLoves += 1;
+      }
+    }
+    let cumulative = productLikes.length - newLoves;
+    for (const day of loveTrend) {
+      cumulative += day.total;
+      day.total = cumulative;
+    }
+
+    // Consecutive buyer messages form one enquiry, timed from its first message.
+    const waiting = new Map<string, number>();
+    const responseTotals = new Map<string, { ms: number; replies: number }>();
+    const previous = { ms: 0, replies: 0 };
+    for (const message of messages) {
+      const { conversationId, senderUserId, createdAt } = message;
+      const key = (createdAt < range.start ? 'previous:' : 'current:') + conversationId;
+      const since = waiting.get(key);
+      if (senderUserId !== userId) {
+        if (since === undefined)
+          waiting.set(key, createdAt.getTime());
+      } else if (since !== undefined) {
+        const date = isoDay(createdAt);
+        if (createdAt < range.start) {
+          previous.ms += createdAt.getTime() - since;
+          previous.replies++;
+        } else {
+          const day = responseTotals.get(date) ?? {ms: 0, replies: 0};
+          day.ms += createdAt.getTime() - since;
+          day.replies++;
+          responseTotals.set(date, day);
+        }
+        waiting.delete(key);
+      }
+    }
+    let responseMs = 0;
+    let responses = 0;
+    const responseTrend = growth.map(({date}) => {
+      const day = responseTotals.get(date);
+      responseMs += day?.ms ?? 0;
+      responses += day?.replies ?? 0;
+      return {date, minutes: responses ? Math.round(responseMs / responses / 60_000) : null};
+    });
+
+    const caseSummary = { resolved: 0, total: 0 };
     const needsResponse: CustomerAnalytics['feedback']['needsResponse'] = [];
     for (const issue of issues) {
       if (issue.createdAt >= range.endExclusive) continue;
-      if (CLOSED_ISSUE_STATUSES.includes(issue.status.toLowerCase())) continue;
       const order = eligibleOrders.get(issue.orderId);
       if (!order) continue;
       // Unattributed order-wide issues are not safe to expose in mixed orders.
       if (!issue.itemId || !sellerItemIds.has(issue.itemId)) continue;
+      const closed = CLOSED_ISSUE_STATUSES.includes(issue.status.toLowerCase());
+      if (issue.createdAt >= range.start) {
+        caseSummary.total++;
+        if (closed) caseSummary.resolved++;
+      }
+      if (closed) continue;
       needsResponse.push({
         id: issue.id,
         customerId: order.customerKey,
@@ -423,14 +607,24 @@ export class CustomerAnalyticsService {
     }
     for (const request of returns) {
       if (request.createdAt >= range.endExclusive) continue;
-      if (CLOSED_RETURN_STATUSES.includes(request.status.toLowerCase())) continue;
       const order = eligibleOrders.get(request.orderId);
       if (!order) continue;
       if (
         !request.items.some(
-          (item) => item.orderItem.vendorId === userId && sellerItemIds.has(item.orderItem.id),
+          (item) =>
+            item.orderItem.vendorId === userId &&
+            sellerItemIds.has(item.orderItem.id),
         )
-      ) continue;
+      )
+        continue;
+      const closed = CLOSED_RETURN_STATUSES.includes(
+        request.status.toLowerCase(),
+      );
+      if (request.createdAt >= range.start) {
+        caseSummary.total++;
+        if (closed) caseSummary.resolved++;
+      }
+      if (closed) continue;
       needsResponse.push({
         id: request.id,
         customerId: order.customerKey,
@@ -446,7 +640,9 @@ export class CustomerAnalyticsService {
         newCustomers,
         returningCustomers,
         buyers: periodBuyers.length,
-        previousBuyers: customerList.filter((customer) => (customers.get(customer.id)?.previousOrders ?? 0) > 0).length,
+        previousBuyers: customerList.filter(
+          (customer) => (customers.get(customer.id)?.previousOrders ?? 0) > 0,
+        ).length,
         averageSpend: periodBuyers.length
           ? round(periodSpend / periodBuyers.length)
           : 0,
@@ -457,18 +653,36 @@ export class CustomerAnalyticsService {
       growth,
       customers: customerList,
       locations: [...locations.values()].sort(
-        (a, b) => b.customers - a.customers || b.orders - a.orders || a.city.localeCompare(b.city),
+        (a, b) =>
+          b.customers - a.customers ||
+          b.orders - a.orders ||
+          a.city.localeCompare(b.city),
       ),
       engagement: {
         followers: contacts.length,
-        newFollowers: contacts.filter((contact) => contact.createdAt >= range.start).length,
+        newFollowers: contacts.filter(
+          (contact) => contact.createdAt >= range.start,
+        ).length,
         lovedOrSaved: new Set(productLikes.map((like) => like.userId)).size,
+        loveTrend,
+        newLoves,
         loyaltyPoints: null,
         redeemedPoints: null,
-        endorsements,
-        newEndorsements,
+        endorsements: endorsements.length,
+        newEndorsements: endorsements.filter(
+          (review) => review.createdAt >= range.start,
+        ).length,
+        endorsementDetails,
+        endorsementCandidates: [...delivered].map(([orderId, customerId]) => ({
+          orderId,
+          customerId,
+        })),
       },
       feedback: {
+        caseSummary,
+        responseMinutes: responseTrend.at(-1)?.minutes ?? null,
+        previousResponseMinutes: previous.replies ? Math.round(previous.ms / previous.replies / 60_000) : null,
+        responseTrend,
         averageRating: feedbackReviews.length
           ? round(
               feedbackReviews.reduce((sum, review) => sum + review.rating, 0) /
