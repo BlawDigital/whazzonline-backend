@@ -22,6 +22,66 @@ export type AnalyticsOrder = {
   units: number;
   status: AnalyticsOrderStatus;
   paymentStatus: string;
+  promotionTypes: ('offer' | 'flash_sale')[];
+  items: {
+    id: string;
+    name: string;
+    subtitle: string;
+    imageUrl: string;
+    unitPrice: number;
+    quantity: number;
+  }[];
+};
+
+export type AnalyticsOffer = {
+  id: string;
+  name: string;
+  type: string;
+  status: 'DRAFT' | 'SCHEDULED' | 'ACTIVE' | 'ENDED';
+  startsAt: string;
+  endsAt: string;
+  productIds: string[];
+  productNames: string[];
+  views: null;
+  orders: number;
+  unitsSold: number;
+  revenue: number;
+  discountGiven: number;
+  conversion: null;
+  dailyTrend: AnalyticsDay[];
+  customers: {
+    id: string | null;
+    name: string;
+    createdAt: string;
+    revenue: number;
+    unitsSold: number;
+  }[];
+};
+
+export type AnalyticsScroll = {
+  id: string;
+  title: string;
+  caption: string;
+  mediaUrl: string;
+  coverUrl: string | null;
+  status: string;
+  createdAt: string;
+  reviewedAt: string | null;
+  products: {
+    id: string;
+    name: string;
+    unitPrice: number;
+    imageUrl: string | null;
+  }[];
+  views: null;
+  orders: null;
+  revenue: null;
+  watchThrough: null;
+  likes: number;
+  shares: number;
+  comments: number;
+  topComments: { customerName: string; body: string; createdAt: string }[];
+  approvalHistory: { label: string; date: string }[];
 };
 
 export type AnalyticsProduct = {
@@ -163,7 +223,13 @@ export type CustomerAnalytics = {
     averageRating: number | null;
     reviewCount: number;
     reviews: AnalyticsCustomerReview[];
-    needsResponse: { id: string; customerId: string; customerName: string; orderId: string; label: string }[];
+    needsResponse: {
+      id: string;
+      customerId: string;
+      customerName: string;
+      orderId: string;
+      label: string;
+    }[];
   };
 };
 
@@ -205,6 +271,8 @@ export type MerchantAnalytics = {
     count: number;
   }[];
   orders: AnalyticsOrder[];
+  offers: AnalyticsOffer[];
+  scrolls: AnalyticsScroll[];
   customers: {
     id: string;
     name: string;

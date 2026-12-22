@@ -109,8 +109,16 @@ export class MerchantAnalyticsService {
 
     // A direct invoice settles independently of the other merchants in a mixed order.
     const paidOrderWhere = paidAnalyticsOrderWhere(userId, range.endExclusive);
-    const [products, orders, lastSales, ratings, wallet, customerAnalytics] =
-      await Promise.all([
+    const [
+      products,
+      orders,
+      lastSales,
+      ratings,
+      wallet,
+      customerAnalytics,
+      offers,
+      scrolls,
+    ] = await Promise.all([
       this.prisma.product.findMany({
         where: { vendorProfileId: profile.id, status: { not: 'DELETED' } },
         include: {
@@ -185,9 +193,40 @@ export class MerchantAnalyticsService {
         },
       }),
       this.customerAnalytics.snapshot(userId, profile.id, range),
+      this.prisma.offer.findMany({
+        where: { vendorProfileId: profile.id },
+        include: {
+          products: {
+            include: { product: { select: { id: true, name: true } } },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      this.prisma.merchantContent.findMany({
+        where: { merchantId: profile.id, kind: 'SCROLL' },
+        include: {
+          _count: { select: { likes: true, comments: true } },
+          products: {
+            select: { id: true, name: true, unitPrice: true, imageUrls: true },
+          },
+          comments: {
+            take: 3,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: {
+              body: true,
+              createdAt: true,
+              user: { select: { firstName: true, lastName: true } },
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
     ]);
 
     const salesTrend = daysInRange(range.from, range.days);
+    const offerTypeById = new Map(
+      offers.map((offer) => [offer.id, offer.type]),
+    );
     const trendByDate = new Map(salesTrend.map((day) => [day.date, day]));
     const productStats = new Map<
       string,
@@ -217,6 +256,20 @@ export class MerchantAnalyticsService {
       MerchantAnalytics['customers'][number]
     >();
     const currentOrders: MerchantAnalytics['orders'] = [];
+    const offerStats = new Map<
+      string,
+      {
+        orders: number;
+        unitsSold: number;
+        revenue: number;
+        discountGiven: number;
+        dailyTrend: AnalyticsDay[];
+        customers: Map<
+          string,
+          MerchantAnalytics['offers'][number]['customers'][number]
+        >;
+      }
+    >();
     let previousRevenue = 0;
     let previousUnitsSold = 0;
 
@@ -244,6 +297,19 @@ export class MerchantAnalyticsService {
       // Hash guest contact identifiers so no email/phone is included in analytics payloads.
       const customerKey = analyticsCustomerId(order);
       if (current) {
+        const promotionTypes = [
+          ...new Set(
+            order.items
+              .filter((item) => item.appliedOfferId)
+              .map((item) => offerTypeById.get(item.appliedOfferId!))
+              .filter((type): type is string => Boolean(type))
+              .map((type) =>
+                type === 'FLASH_SALE'
+                  ? ('flash_sale' as const)
+                  : ('offer' as const),
+              ),
+          ),
+        ];
         currentOrders.push({
           id: order.id,
           displayId: order.id.slice(0, 8).toUpperCase(),
@@ -260,6 +326,15 @@ export class MerchantAnalyticsService {
                 ? 'cancelled'
                 : 'pending'
               : order.paymentStatus,
+          promotionTypes,
+          items: order.items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            subtitle: item.subtitle,
+            imageUrl: item.imageUri,
+            unitPrice: item.unitPrice,
+            quantity: item.quantity,
+          })),
         });
         const day = trendByDate.get(isoDay(order.createdAt));
         if (day) day.orders += 1;
@@ -282,6 +357,55 @@ export class MerchantAnalyticsService {
         previousUnitsSold += units;
       }
       if (!eligible) continue;
+      if (current) {
+        const offerItems = order.items.filter((item) => item.appliedOfferId);
+        const offersInOrder = new Set<string>();
+        for (const item of offerItems) {
+          const offerId = item.appliedOfferId!;
+          let stats = offerStats.get(offerId);
+          if (!stats) {
+            stats = {
+              orders: 0,
+              unitsSold: 0,
+              revenue: 0,
+              discountGiven: 0,
+              dailyTrend: daysInRange(range.from, range.days),
+              customers: new Map(),
+            };
+            offerStats.set(offerId, stats);
+          }
+          const revenue = item.unitPrice * item.quantity;
+          const discountGiven =
+            Math.max(
+              (item.originalPrice ?? item.unitPrice) - item.unitPrice,
+              0,
+            ) * item.quantity;
+          stats.unitsSold += item.quantity;
+          stats.revenue += revenue;
+          stats.discountGiven += discountGiven;
+          const firstItemForOffer = !offersInOrder.has(offerId);
+          if (firstItemForOffer) {
+            stats.orders += 1;
+            offersInOrder.add(offerId);
+          }
+          const day = stats.dailyTrend.find(
+            (entry) => entry.date === isoDay(order.createdAt),
+          );
+          if (day) {
+            day.unitsSold += item.quantity;
+            day.revenue += revenue;
+            if (firstItemForOffer) day.orders += 1;
+          }
+          const customer = stats.customers.get(customerKey);
+          stats.customers.set(customerKey, {
+            id: order.userId,
+            name: customerName,
+            createdAt: customer?.createdAt ?? order.createdAt.toISOString(),
+            revenue: (customer?.revenue ?? 0) + revenue,
+            unitsSold: (customer?.unitsSold ?? 0) + item.quantity,
+          });
+        }
+      }
       const seenProducts = new Set<string>();
       for (const item of order.items) {
         let stats = productStats.get(item.productId);
@@ -439,6 +563,87 @@ export class MerchantAnalyticsService {
         stockStatus: product.stockStatus as 'low' | 'out_of_stock',
       }))
       .sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name));
+    const analyticsOffers: MerchantAnalytics['offers'] = offers.map((offer) => {
+      const startsAt = offer.startsAt.toISOString();
+      const endsAt = offer.endsAt.toISOString();
+      const status =
+        offer.status === 'DRAFT'
+          ? 'DRAFT'
+          : offer.startsAt > now
+            ? 'SCHEDULED'
+            : offer.endsAt <= now
+              ? 'ENDED'
+              : 'ACTIVE';
+      const stats = offerStats.get(offer.id);
+      return {
+        id: offer.id,
+        name:
+          offer.name || (offer.type === 'FLASH_SALE' ? 'Flash sale' : 'Offer'),
+        type: offer.type,
+        status,
+        startsAt,
+        endsAt,
+        productIds: offer.products.map(({ product }) => product.id),
+        productNames: offer.products.map(({ product }) => product.name),
+        views: null,
+        orders: stats?.orders ?? 0,
+        unitsSold: stats?.unitsSold ?? 0,
+        revenue: stats?.revenue ?? 0,
+        discountGiven: stats?.discountGiven ?? 0,
+        conversion: null,
+        dailyTrend: stats?.dailyTrend ?? daysInRange(range.from, range.days),
+        customers: [...(stats?.customers.values() ?? [])].sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt),
+        ),
+      };
+    });
+    const analyticsScrolls: MerchantAnalytics['scrolls'] = scrolls.map(
+      (scroll) => ({
+        id: scroll.id,
+        title: scroll.title,
+        caption: scroll.caption,
+        mediaUrl: scroll.mediaUrl,
+        coverUrl: scroll.coverUrl,
+        status: scroll.scrollStatus,
+        createdAt: scroll.createdAt.toISOString(),
+        reviewedAt: scroll.reviewedAt?.toISOString() ?? null,
+        products: scroll.products.map((product) => ({
+          id: product.id,
+          name: product.name,
+          unitPrice: product.unitPrice,
+          imageUrl: product.imageUrls[0] ?? null,
+        })),
+        views: null,
+        orders: null,
+        revenue: null,
+        watchThrough: null,
+        likes: scroll._count.likes,
+        shares: scroll.shareCount,
+        comments: scroll._count.comments,
+        topComments: scroll.comments.map((comment) => ({
+          customerName:
+            [comment.user.firstName, comment.user.lastName]
+              .filter(Boolean)
+              .join(' ') || 'Customer',
+          body: comment.body,
+          createdAt: comment.createdAt.toISOString(),
+        })),
+        approvalHistory: [
+          { label: 'Submitted', date: scroll.createdAt.toISOString() },
+          ...(scroll.reviewedAt
+            ? [
+                {
+                  label:
+                    scroll.scrollStatus === 'REJECTED'
+                      ? 'Rejected'
+                      : 'Approved and published',
+                  date: scroll.reviewedAt.toISOString(),
+                },
+              ]
+            : []),
+        ],
+      }),
+    );
     const statusLabels: [AnalyticsOrderStatus, string][] = [
       ['new', 'New'],
       ['processing', 'Processing'],
@@ -487,6 +692,8 @@ export class MerchantAnalyticsService {
         count: currentOrders.filter((order) => order.status === status).length,
       })),
       orders: currentOrders,
+      offers: analyticsOffers,
+      scrolls: analyticsScrolls,
       customers: [...customerStats.values()].sort(
         (a, b) => b.totalSpent - a.totalSpent || a.id.localeCompare(b.id),
       ),

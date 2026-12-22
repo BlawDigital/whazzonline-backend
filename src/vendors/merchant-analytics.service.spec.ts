@@ -62,8 +62,12 @@ function order(overrides: Record<string, unknown> = {}) {
       {
         id: 'item-1',
         productId: 'product-1',
+        name: 'Mug',
+        subtitle: '300 ml / Sage',
+        imageUri: 'https://example.com/order-mug.png',
         quantity: 2,
         unitPrice: 100,
+        originalPrice: 120,
         selectedVariants: { Color: 'Sage' },
         selectedColor: null,
         selectedSize: null,
@@ -83,6 +87,8 @@ describe('MerchantAnalyticsService', () => {
     commerceOrderItem: { groupBy: jest.fn() },
     productReview: { groupBy: jest.fn() },
     wallet: { findUnique: jest.fn() },
+    offer: { findMany: jest.fn() },
+    merchantContent: { findMany: jest.fn() },
   };
   const customerAnalytics = { snapshot: jest.fn() };
   const service = new MerchantAnalyticsService(
@@ -97,6 +103,8 @@ describe('MerchantAnalyticsService', () => {
     prisma.commerceOrderItem.groupBy.mockResolvedValue([]);
     prisma.productReview.groupBy.mockResolvedValue([]);
     prisma.wallet.findUnique.mockResolvedValue(null);
+    prisma.offer.findMany.mockResolvedValue([]);
+    prisma.merchantContent.findMany.mockResolvedValue([]);
     customerAnalytics.snapshot.mockResolvedValue({
       summary: {
         totalCustomers: 0,
@@ -137,6 +145,16 @@ describe('MerchantAnalyticsService', () => {
       totalOrders: 1,
     });
     expect(result.orders[0].amount).toBe(200);
+    expect(result.orders[0].items).toEqual([
+      {
+        id: 'item-1',
+        name: 'Mug',
+        subtitle: '300 ml / Sage',
+        imageUrl: 'https://example.com/order-mug.png',
+        unitPrice: 100,
+        quantity: 2,
+      },
+    ]);
     expect(result.products[0].variants[0]).toMatchObject({
       label: 'Sage',
       unitsSold: 2,
@@ -298,6 +316,178 @@ describe('MerchantAnalyticsService', () => {
         },
       },
     });
+  });
+
+  it('aggregates only paid, non-returned offer-attributed sales and keeps missing views unavailable', async () => {
+    prisma.offer.findMany.mockResolvedValue([
+      {
+        id: 'offer-1',
+        name: 'Mug discount',
+        type: 'PRICE_DISCOUNT',
+        status: 'ACTIVE',
+        startsAt: date('2026-12-01'),
+        endsAt: date('2026-12-31'),
+        products: [{ product: { id: 'product-1', name: 'Mug' } }],
+      },
+    ]);
+    prisma.commerceOrder.findMany.mockResolvedValue([
+      order({
+        items: [
+          {
+            id: 'item-1',
+            productId: 'product-1',
+            quantity: 2,
+            unitPrice: 100,
+            originalPrice: 120,
+            selectedVariants: {},
+            selectedColor: null,
+            selectedSize: null,
+            appliedOfferId: 'offer-1',
+          },
+        ],
+      }),
+      order({
+        id: 'unpaid',
+        paymentStatus: 'pending',
+        items: [
+          {
+            id: 'item-2',
+            productId: 'product-1',
+            quantity: 5,
+            unitPrice: 100,
+            originalPrice: 120,
+            selectedVariants: {},
+            selectedColor: null,
+            selectedSize: null,
+            appliedOfferId: 'offer-1',
+          },
+        ],
+      }),
+      order({
+        id: 'returned',
+        fulfillments: [{ status: 'returned' }],
+        items: [
+          {
+            id: 'item-3',
+            productId: 'product-1',
+            quantity: 3,
+            unitPrice: 100,
+            originalPrice: 120,
+            selectedVariants: {},
+            selectedColor: null,
+            selectedSize: null,
+            appliedOfferId: 'offer-1',
+          },
+        ],
+      }),
+    ]);
+    const result = await service.snapshot('seller-1', query);
+    expect(result.offers[0]).toMatchObject({
+      id: 'offer-1',
+      name: 'Mug discount',
+      status: 'ACTIVE',
+      productIds: ['product-1'],
+      productNames: ['Mug'],
+      views: null,
+      orders: 1,
+      unitsSold: 2,
+      revenue: 200,
+      discountGiven: 40,
+      conversion: null,
+    });
+    expect(
+      result.offers[0].dailyTrend.find((day) => day.date === '2026-12-12'),
+    ).toMatchObject({
+      orders: 1,
+      unitsSold: 2,
+      revenue: 200,
+    });
+    expect(result.offers[0].customers).toMatchObject([
+      { id: 'buyer-1', name: 'Maya Patel', revenue: 200, unitsSold: 2 },
+    ]);
+    expect(result.orders[0].promotionTypes).toEqual(['offer']);
+  });
+
+  it('returns current Scroll engagement and approval history while leaving untracked performance null', async () => {
+    prisma.merchantContent.findMany.mockResolvedValue([
+      {
+        id: 'scroll-1',
+        title: 'Morning coffee',
+        caption: 'A quiet morning',
+        mediaUrl: 'https://example.test/video.mp4',
+        coverUrl: 'https://example.test/cover.jpg',
+        scrollStatus: 'LIVE',
+        createdAt: date('2026-12-10'),
+        reviewedAt: date('2026-12-11'),
+        shareCount: 7,
+        _count: { likes: 9, comments: 2 },
+        products: [
+          {
+            id: 'product-1',
+            name: 'Mug',
+            unitPrice: 100,
+            imageUrls: ['https://example.test/mug.jpg'],
+          },
+        ],
+        comments: [
+          {
+            body: 'Lovely mug',
+            createdAt: date('2026-12-12'),
+            user: { firstName: 'Maya', lastName: 'Patel' },
+          },
+        ],
+      },
+    ]);
+    const result = await service.snapshot('seller-1', query);
+    expect(result.scrolls).toEqual([
+      {
+        id: 'scroll-1',
+        title: 'Morning coffee',
+        caption: 'A quiet morning',
+        mediaUrl: 'https://example.test/video.mp4',
+        coverUrl: 'https://example.test/cover.jpg',
+        status: 'LIVE',
+        createdAt: date('2026-12-10').toISOString(),
+        reviewedAt: date('2026-12-11').toISOString(),
+        products: [
+          {
+            id: 'product-1',
+            name: 'Mug',
+            unitPrice: 100,
+            imageUrl: 'https://example.test/mug.jpg',
+          },
+        ],
+        views: null,
+        orders: null,
+        revenue: null,
+        watchThrough: null,
+        likes: 9,
+        shares: 7,
+        comments: 2,
+        topComments: [
+          {
+            customerName: 'Maya Patel',
+            body: 'Lovely mug',
+            createdAt: date('2026-12-12').toISOString(),
+          },
+        ],
+        approvalHistory: [
+          { label: 'Submitted', date: date('2026-12-10').toISOString() },
+          {
+            label: 'Approved and published',
+            date: date('2026-12-11').toISOString(),
+          },
+        ],
+      },
+    ]);
+    expect(prisma.merchantContent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { merchantId: 'profile-1', kind: 'SCROLL' },
+        include: expect.objectContaining({
+          _count: { select: { likes: true, comments: true } },
+        }),
+      }),
+    );
   });
 
   it('deduplicates guest customers using private identifiers without exposing their contact details', async () => {
