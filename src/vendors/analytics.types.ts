@@ -23,6 +23,17 @@ export type AnalyticsOrder = {
   status: AnalyticsOrderStatus;
   paymentStatus: string;
   promotionTypes: ('offer' | 'flash_sale')[];
+  rawStatus: string;
+  history: { status: string; createdAt: string }[];
+  deliveryFee: number | null;
+  deliveryArea: string;
+  deliveryMethod: 'delivery' | 'pickup' | null;
+  rider: string | null;
+  trackingStatus: string | null;
+  dueAt: string | null;
+  issues: { type: string; status: string }[];
+  returns: { reason: string; status: string }[];
+  source: 'offer' | 'marketplace' | 'direct' | 'scroll' | null;
   items: {
     id: string;
     name: string;
@@ -36,6 +47,9 @@ export type AnalyticsOrder = {
 export type AnalyticsOffer = {
   id: string;
   name: string;
+  description: string | null;
+  stockLimit: number | null;
+  previousRevenue: number;
   type: string;
   status: 'DRAFT' | 'SCHEDULED' | 'ACTIVE' | 'ENDED';
   startsAt: string;
@@ -273,6 +287,7 @@ export type MerchantAnalytics = {
     totalSales: number;
     topPerformingItems: number;
     totalOrders: number;
+    previousOrders: number;
     revenue: number;
     previousRevenue: number;
     previousUnitsSold: number;
@@ -293,6 +308,7 @@ export type MerchantAnalytics = {
     count: number;
   }[];
   orders: AnalyticsOrder[];
+  previousOrderSignals: Pick<AnalyticsOrder, 'status' | 'rawStatus' | 'createdAt' | 'dueAt' | 'history' | 'paymentStatus' | 'returns'>[];
   offers: AnalyticsOffer[];
   scrolls: AnalyticsScroll[];
   customers: {
