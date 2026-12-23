@@ -308,7 +308,16 @@ export type MerchantAnalytics = {
     count: number;
   }[];
   orders: AnalyticsOrder[];
-  previousOrderSignals: Pick<AnalyticsOrder, 'status' | 'rawStatus' | 'createdAt' | 'dueAt' | 'history' | 'paymentStatus' | 'returns'>[];
+  previousOrderSignals: Pick<
+    AnalyticsOrder,
+    | 'status'
+    | 'rawStatus'
+    | 'createdAt'
+    | 'dueAt'
+    | 'history'
+    | 'paymentStatus'
+    | 'returns'
+  >[];
   offers: AnalyticsOffer[];
   scrolls: AnalyticsScroll[];
   customers: {

@@ -16,6 +16,7 @@ describe('Scroll comments HTTP contract', () => {
     scrollLike: { findMany: jest.fn() },
     scrollComment: {
       findMany: jest.fn(),
+      groupBy: jest.fn(),
       findFirst: jest.fn(),
       create: jest.fn(),
       delete: jest.fn(),
@@ -67,9 +68,11 @@ describe('Scroll comments HTTP contract', () => {
       userId: 'buyer',
       _count: { replies: 1 },
     });
+    db.scrollComment.groupBy.mockResolvedValue([]);
     db.scrollComment.create.mockResolvedValue({
       id: 'reply',
       userId: 'buyer',
+      user: { firstName: 'Ada', avatarUrl: null, vendorProfile: null },
       body: 'Thanks',
       _count: { likes: 0, replies: 0 },
     });
@@ -156,30 +159,113 @@ describe('Scroll comments HTTP contract', () => {
       .get('/merchants/scrolls/mine')
       .set('Authorization', auth('merchant'))
       .expect(200);
-    expect(response.body.items[0]).toMatchObject({
-      title: 'My Scroll',
-      createdAt: '2026-12-16T10:00:00.000Z',
-      _count: { likes: 3, comments: 2 },
-      shareCount: 4,
-    });
-    expect(db.merchantContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          kind: 'SCROLL',
-          merchant: { userId: 'merchant', user: { isActive: true } },
+    expect(response.body).toMatchObject({
+      items: [
+        {
+          title: 'My Scroll',
+          createdAt: '2026-12-16T10:00:00.000Z',
+          _count: { likes: 3, comments: 2 },
+          shareCount: 4,
         },
-        select: expect.objectContaining({
-          title: true,
-          createdAt: true,
-          products: expect.not.objectContaining({ where: expect.anything() }),
-        }),
-      }),
-    );
+      ],
+    });
+    const [query] = db.merchantContent.findMany.mock.calls[0] as [unknown];
+    expect(query).toMatchObject({
+      where: {
+        kind: 'SCROLL',
+        merchant: { userId: 'merchant', user: { isActive: true } },
+      },
+      select: {
+        title: true,
+        createdAt: true,
+      },
+    });
+    expect(query).toHaveProperty('select.products');
+    expect(query).not.toHaveProperty('select.products.where');
     const tokenWithoutSubject = `Bearer ${jwt.sign({ role: 'BUSINESS' })}`;
     await request(app.getHttpServer())
       .get('/merchants/scrolls/mine')
       .set('Authorization', tokenWithoutSubject)
       .expect(401);
+  });
+  it('uses the profile photo before a store logo and marks threads with creator replies without exposing owner IDs', async () => {
+    db.scrollComment.findMany.mockResolvedValue([
+      {
+        id: commentId,
+        userId: 'another-seller',
+        user: {
+          firstName: 'Ada',
+          avatarUrl: ' ',
+          vendorProfile: { logoUrl: '/store.jpg' },
+        },
+        likes: [],
+        _count: { likes: 0, replies: 42 },
+      },
+      {
+        id: 'other',
+        userId: 'buyer',
+        user: {
+          firstName: 'Kemi',
+          avatarUrl: '/kemi.jpg',
+          vendorProfile: { logoUrl: '/other.jpg' },
+        },
+        likes: [],
+        _count: { likes: 0, replies: 0 },
+      },
+    ]);
+    db.scrollComment.groupBy.mockResolvedValue([
+      { parentId: commentId, _count: { _all: 2 } },
+    ]);
+    const response = await request(app.getHttpServer())
+      .get(`/merchants/scrolls/${contentId}/comments/member`)
+      .set('Authorization', auth('merchant'))
+      .expect(200);
+    expect(db.scrollComment.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { contentId, userId: 'merchant', parentId: { in: [commentId] } },
+      }),
+    );
+    const [seller, buyer] = response.body as unknown[];
+    expect(seller).toMatchObject({
+      user: { firstName: 'Ada', avatarUrl: '/store.jpg' },
+      isCreator: false,
+      isMine: false,
+      canDelete: true,
+      creatorReplyCount: 2,
+    });
+    expect(seller).not.toHaveProperty('user.vendorProfile');
+    expect(seller).not.toHaveProperty('userId');
+    expect(buyer).toHaveProperty('user', {
+      firstName: 'Kemi',
+      avatarUrl: '/kemi.jpg',
+    });
+  });
+  it('returns the same creator identity on posting, including a personal photo when the logo is unavailable', async () => {
+    db.merchantContent.findFirst.mockResolvedValueOnce({
+      id: contentId,
+      merchant: {
+        userId: 'merchant',
+        storeName: 'Ada Store',
+        logoUrl: null,
+        reviewStatus: 'DRAFT',
+      },
+    });
+    db.scrollComment.create.mockResolvedValueOnce({
+      id: 'new',
+      userId: 'merchant',
+      user: { firstName: 'Ada', avatarUrl: '/ada.jpg', vendorProfile: null },
+    });
+    const response = await request(app.getHttpServer())
+      .post(`/merchants/scrolls/${contentId}/comments`)
+      .set('Authorization', auth('merchant'))
+      .send({ body: 'Yes, we have it!', parentId: commentId })
+      .expect(201);
+    expect(response.body).toMatchObject({
+      isMine: true,
+      isCreator: true,
+      creator: { storeName: 'Ada Store', logoUrl: null },
+      user: { avatarUrl: '/ada.jpg' },
+    });
   });
   it('includes real merchant identity for creator root comments and nested replies', async () => {
     db.scrollComment.findMany.mockResolvedValue([
@@ -194,7 +280,7 @@ describe('Scroll comments HTTP contract', () => {
     const response = await request(app.getHttpServer())
       .get(`/merchants/scrolls/${contentId}/comments?parentId=${commentId}`)
       .expect(200);
-    expect(response.body[0]).toMatchObject({
+    expect((response.body as unknown[])[0]).toMatchObject({
       isCreator: true,
       creator: {
         storeName: 'Ada Store',
@@ -223,14 +309,16 @@ describe('Scroll comments HTTP contract', () => {
         ],
       }),
     );
-    expect(response.body[0]).toEqual(
+    const [comment] = response.body as unknown[];
+    expect(comment).toEqual(
       expect.objectContaining({
         liked: true,
         canDelete: true,
         isCreator: false,
+        isMine: true,
       }),
     );
-    expect(response.body[0].userId).toBeUndefined();
+    expect(comment).not.toHaveProperty('userId');
     await request(app.getHttpServer())
       .get(`/merchants/scrolls/${contentId}/comments?limit=999`)
       .expect(400);
