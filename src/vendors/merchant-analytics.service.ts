@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from 'prisma/prisma.service';
+import { normalizeOrderStatus } from '../commerce/order-status';
 import {
   storedVariants,
   variantIndex,
@@ -11,6 +12,7 @@ import {
 } from '../common/product-options';
 import {
   analyticsCustomerId,
+  analyticsOrderPaid,
   analyticsStatus,
   paidAnalyticsOrderWhere,
 } from './analytics-orders';
@@ -164,12 +166,43 @@ export class MerchantAnalyticsService {
         },
         include: {
           items: { where: { vendorId: userId } },
+          _count: { select: { items: true } },
           fulfillments: {
             where: { vendorId: userId },
-            select: { status: true },
+            select: {
+              status: true,
+              history: {
+                select: { status: true, createdAt: true },
+                orderBy: { createdAt: 'asc' },
+              },
+              deliveryRequest: {
+                select: {
+                  status: true,
+                  rider: true,
+                  createdAt: true,
+                  etaMinutes: true,
+                },
+              },
+            },
           },
-          invoices: { where: { vendorId: userId }, select: { status: true } },
-          user: { select: { id: true, firstName: true, lastName: true } },
+          issues: { select: { type: true, status: true, itemId: true } },
+          returnRequests: {
+            where: { items: { some: { orderItem: { vendorId: userId } } } },
+            select: { status: true, reason: true },
+          },
+          invoices: {
+            where: { vendorId: userId },
+            select: { status: true, deliveryFee: true },
+          },
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              city: true,
+              state: true,
+            },
+          },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
@@ -233,6 +266,7 @@ export class MerchantAnalyticsService {
       {
         unitsSold: number;
         previousUnitsSold: number;
+        previousRevenue: number;
         revenue: number;
         dailyTrend: AnalyticsDay[];
         offerUnits: Map<string, number>;
@@ -256,6 +290,7 @@ export class MerchantAnalyticsService {
       MerchantAnalytics['customers'][number]
     >();
     const currentOrders: MerchantAnalytics['orders'] = [];
+    const previousOrderSignals: MerchantAnalytics['previousOrderSignals'] = [];
     const offerStats = new Map<
       string,
       {
@@ -275,12 +310,54 @@ export class MerchantAnalyticsService {
 
     for (const order of orders) {
       const current = order.createdAt >= range.start;
-      const fulfillmentStatus = order.fulfillments[0]?.status ?? order.status;
-      const status = analyticsStatus(fulfillmentStatus);
-      const paid =
-        order.invoices.length > 0
-          ? order.invoices.some((invoice) => invoice.status === 'PAID')
-          : order.paymentStatus === 'paid';
+      const fulfillment = order.fulfillments[0];
+      const rawStatus = normalizeOrderStatus(
+        fulfillment?.status ?? order.status,
+      );
+      const status = analyticsStatus(rawStatus);
+      const paid = analyticsOrderPaid(order);
+      const invoice = order.invoices[0];
+      const paymentStatus = paid
+        ? 'paid'
+        : invoice
+          ? invoice.status === 'VOID'
+            ? 'cancelled'
+            : invoice.status === 'REFUNDED'
+              ? 'refunded'
+              : 'pending'
+          : order.paymentStatus;
+      const delivery = fulfillment?.deliveryRequest;
+      const singleMerchant = order._count?.items === order.items.length;
+      const history = (fulfillment?.history ?? []).map((event) => ({
+        status: normalizeOrderStatus(event.status),
+        createdAt: event.createdAt.toISOString(),
+      }));
+      if (
+        singleMerchant &&
+        rawStatus === 'delivered' &&
+        order.completedAt &&
+        !history.some((event) => event.status === 'delivered')
+      ) {
+        history.push({
+          status: 'delivered',
+          createdAt: order.completedAt.toISOString(),
+        });
+      }
+      const signals = {
+        status,
+        rawStatus,
+        paymentStatus,
+        history,
+        createdAt: order.createdAt.toISOString(),
+        dueAt:
+          delivery && delivery.etaMinutes > 0
+            ? new Date(
+                delivery.createdAt.getTime() + delivery.etaMinutes * 60000,
+              ).toISOString()
+            : null,
+        returns: order.returnRequests ?? [],
+      };
+      if (!current) previousOrderSignals.push(signals);
       const eligible = paid && status !== 'returned_or_cancelled';
       const amount = order.items.reduce(
         (sum, item) => sum + item.unitPrice * item.quantity,
@@ -302,7 +379,9 @@ export class MerchantAnalyticsService {
             order.items
               .filter((item) => item.appliedOfferId)
               .map((item) => offerTypeById.get(item.appliedOfferId!))
-              .filter((type): type is Exclude<typeof type, undefined> => Boolean(type))
+              .filter((type): type is Exclude<typeof type, undefined> =>
+                Boolean(type),
+              )
               .map((type) =>
                 type === 'FLASH_SALE'
                   ? ('flash_sale' as const)
@@ -310,22 +389,48 @@ export class MerchantAnalyticsService {
               ),
           ),
         ];
+        const itemIds = new Set(order.items.map((item) => item.id));
+        const address = order.deliveryAddress?.trim();
+        const pickup = /^(?:store[ -])?pick[ -]?up(?:$|[ :,-])/i.test(
+          address ?? '',
+        );
+        const area = [order.user?.city, order.user?.state]
+          .filter(Boolean)
+          .join(', ');
         currentOrders.push({
           id: order.id,
           displayId: order.id.slice(0, 8).toUpperCase(),
           customerId: order.userId,
           customerName,
-          createdAt: order.createdAt.toISOString(),
+          ...signals,
           amount,
           units,
-          status,
-          paymentStatus: paid
-            ? 'paid'
-            : order.invoices.length
-              ? order.invoices.every((invoice) => invoice.status === 'VOID')
-                ? 'cancelled'
-                : 'pending'
-              : order.paymentStatus,
+          deliveryFee:
+            invoice?.deliveryFee ?? (singleMerchant ? order.deliveryFee : null),
+          deliveryArea:
+            area ||
+            (address?.includes(',')
+              ? address
+                  .split(',')
+                  .slice(-2)
+                  .map((part) => part.trim())
+                  .join(', ')
+              : ''),
+          deliveryMethod: delivery
+            ? 'delivery'
+            : pickup
+              ? 'pickup'
+              : address
+                ? 'delivery'
+                : null,
+          rider: specifications(delivery?.rider).name ?? null,
+          trackingStatus: delivery?.status ?? null,
+          issues: (order.issues ?? [])
+            .filter((issue) =>
+              issue.itemId ? itemIds.has(issue.itemId) : singleMerchant,
+            )
+            .map(({ type, status }) => ({ type, status })),
+          source: promotionTypes.length ? 'offer' : null,
           promotionTypes,
           items: order.items.map((item) => ({
             id: item.id,
@@ -413,6 +518,7 @@ export class MerchantAnalyticsService {
           stats = {
             unitsSold: 0,
             previousUnitsSold: 0,
+            previousRevenue: 0,
             revenue: 0,
             dailyTrend: daysInRange(range.from, range.days),
             offerUnits: new Map(),
@@ -422,6 +528,7 @@ export class MerchantAnalyticsService {
         }
         if (!current) {
           stats.previousUnitsSold += item.quantity;
+          stats.previousRevenue += item.quantity * item.unitPrice;
           continue;
         }
         stats.unitsSold += item.quantity;
@@ -580,6 +687,13 @@ export class MerchantAnalyticsService {
         name:
           offer.name || (offer.type === 'FLASH_SALE' ? 'Flash sale' : 'Offer'),
         type: offer.type,
+        description: offer.description ?? null,
+        stockLimit: offer.stockLimit ?? null,
+        previousRevenue: offer.products.reduce(
+          (total, { product }) =>
+            total + (productStats.get(product.id)?.previousRevenue ?? 0),
+          0,
+        ),
         status,
         startsAt,
         endsAt,
@@ -674,6 +788,7 @@ export class MerchantAnalyticsService {
           (product) => product.unitsSold > 0,
         ).length,
         totalOrders: currentOrders.length,
+        previousOrders: previousOrderSignals.length,
         revenue: salesTrend.reduce((sum, day) => sum + day.revenue, 0),
         previousRevenue,
         previousUnitsSold,
@@ -692,6 +807,7 @@ export class MerchantAnalyticsService {
         count: currentOrders.filter((order) => order.status === status).length,
       })),
       orders: currentOrders,
+      previousOrderSignals,
       offers: analyticsOffers,
       scrolls: analyticsScrolls,
       customers: [...customerStats.values()].sort(

@@ -555,18 +555,18 @@ export class CustomerAnalyticsService {
     const previous = { ms: 0, replies: 0 };
     for (const message of messages) {
       const { conversationId, senderUserId, createdAt } = message;
-      const key = (createdAt < range.start ? 'previous:' : 'current:') + conversationId;
+      const key =
+        (createdAt < range.start ? 'previous:' : 'current:') + conversationId;
       const since = waiting.get(key);
       if (senderUserId !== userId) {
-        if (since === undefined)
-          waiting.set(key, createdAt.getTime());
+        if (since === undefined) waiting.set(key, createdAt.getTime());
       } else if (since !== undefined) {
         const date = isoDay(createdAt);
         if (createdAt < range.start) {
           previous.ms += createdAt.getTime() - since;
           previous.replies++;
         } else {
-          const day = responseTotals.get(date) ?? {ms: 0, replies: 0};
+          const day = responseTotals.get(date) ?? { ms: 0, replies: 0 };
           day.ms += createdAt.getTime() - since;
           day.replies++;
           responseTotals.set(date, day);
@@ -576,11 +576,14 @@ export class CustomerAnalyticsService {
     }
     let responseMs = 0;
     let responses = 0;
-    const responseTrend = growth.map(({date}) => {
+    const responseTrend = growth.map(({ date }) => {
       const day = responseTotals.get(date);
       responseMs += day?.ms ?? 0;
       responses += day?.replies ?? 0;
-      return {date, minutes: responses ? Math.round(responseMs / responses / 60_000) : null};
+      return {
+        date,
+        minutes: responses ? Math.round(responseMs / responses / 60_000) : null,
+      };
     });
 
     const caseSummary = { resolved: 0, total: 0 };
@@ -681,7 +684,9 @@ export class CustomerAnalyticsService {
       feedback: {
         caseSummary,
         responseMinutes: responseTrend.at(-1)?.minutes ?? null,
-        previousResponseMinutes: previous.replies ? Math.round(previous.ms / previous.replies / 60_000) : null,
+        previousResponseMinutes: previous.replies
+          ? Math.round(previous.ms / previous.replies / 60_000)
+          : null,
         responseTrend,
         averageRating: feedbackReviews.length
           ? round(

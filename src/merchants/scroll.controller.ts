@@ -44,9 +44,51 @@ const commentFields = {
   createdAt: true,
   parentId: true,
   userId: true,
-  user: { select: { firstName: true, avatarUrl: true } },
+  user: {
+    select: {
+      firstName: true,
+      avatarUrl: true,
+      vendorProfile: { select: { logoUrl: true } },
+    },
+  },
   _count: { select: { likes: true, replies: true } },
 };
+
+function commentIdentity(
+  user: {
+    firstName: string | null;
+    avatarUrl: string | null;
+    vendorProfile: { logoUrl: string | null } | null;
+  },
+  authorId: string,
+  merchant: {
+    userId: string;
+    storeName: string;
+    logoUrl: string | null;
+    reviewStatus: string;
+  },
+  viewerId?: string,
+) {
+  const isCreator = authorId === merchant.userId;
+  return {
+    user: {
+      firstName: user.firstName,
+      avatarUrl:
+        user.avatarUrl?.trim() || user.vendorProfile?.logoUrl?.trim() || null,
+    },
+    isMine: authorId === viewerId,
+    canDelete: authorId === viewerId || merchant.userId === viewerId,
+    isCreator,
+    ...(isCreator && {
+      creator: {
+        storeName: merchant.storeName,
+        logoUrl: merchant.logoUrl,
+        reviewStatus: merchant.reviewStatus,
+      },
+    }),
+  };
+}
+
 @Controller('merchants/scrolls')
 export class ScrollController {
   constructor(private readonly db: PrismaService) {}
@@ -267,21 +309,28 @@ export class ScrollController {
       take: q.limit,
       skip: q.offset,
     });
-    return rows.map(({ likes, userId: authorId, ...row }) => ({
+    const roots = q.parentId
+      ? []
+      : rows.filter((row) => row._count.replies > 0).map((row) => row.id);
+    const counts = roots.length
+      ? await this.db.scrollComment.groupBy({
+          by: ['parentId'],
+          where: {
+            contentId: id,
+            userId: content.merchant.userId,
+            parentId: { in: roots },
+          },
+          _count: { _all: true },
+        })
+      : [];
+    const creatorReplies = new Map(
+      counts.map((c) => [c.parentId, c._count._all]),
+    );
+    return rows.map(({ likes, user, userId: authorId, ...row }) => ({
       ...row,
+      ...commentIdentity(user, authorId, content.merchant, userId),
       liked: likes.length > 0,
-      canDelete:
-        !!userId && (authorId === userId || content.merchant.userId === userId),
-      isCreator: authorId === content.merchant.userId,
-      ...(authorId === content.merchant.userId
-        ? {
-            creator: {
-              storeName: content.merchant.storeName,
-              logoUrl: content.merchant.logoUrl,
-              reviewStatus: content.merchant.reviewStatus,
-            },
-          }
-        : {}),
+      creatorReplyCount: creatorReplies.get(row.id) ?? 0,
     }));
   }
   @UseGuards(JwtAuthGuard) @Post(':id/comments') async comment(
@@ -299,7 +348,7 @@ export class ScrollController {
       if (!parent)
         throw new BadRequestException('This comment is no longer available.');
     }
-    const { userId, ...row } = await this.db.scrollComment.create({
+    const { userId, user, ...row } = await this.db.scrollComment.create({
       data: {
         contentId: id,
         userId: r.user.sub,
@@ -310,18 +359,9 @@ export class ScrollController {
     });
     return {
       ...row,
+      ...commentIdentity(user, userId, content.merchant, r.user.sub),
       liked: false,
-      canDelete: true,
-      isCreator: userId === content.merchant.userId,
-      ...(userId === content.merchant.userId
-        ? {
-            creator: {
-              storeName: content.merchant.storeName,
-              logoUrl: content.merchant.logoUrl,
-              reviewStatus: content.merchant.reviewStatus,
-            },
-          }
-        : {}),
+      creatorReplyCount: 0,
     };
   }
   private async checkComment(contentId: string, commentId: string) {
@@ -381,7 +421,7 @@ export class ScrollController {
   }
   @Get(':id/watch')
   @Redirect()
-  async watch(@Param('id', ParseUUIDPipe) id: string) {
+  watch(@Param('id', ParseUUIDPipe) id: string) {
     return {
       url: `https://whazzonline.com/scrolls/${encodeURIComponent(id)}`,
       statusCode: 302,
