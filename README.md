@@ -35,10 +35,10 @@ The administrator console is part of this API and uses the same database and
 deployment as the customer application. Its API is served by `AdminModule`;
 administrator authentication endpoints are under `/admin/auth`.
 
-Apply the SQL files in `database/migrations` in numeric order before deploying.
-They create the administrator authentication, role, audit, reporting, and
-operations tables; they are reviewed manually and are not applied automatically.
-Run `npx prisma generate` after applying schema changes.
+Administrator tables, enums, and relations are defined in
+`prisma/schema.prisma`. Before deploying schema changes, verify `DATABASE_URL`
+points to the intended database and run `npx prisma db push`, then run
+`npx prisma generate`.
 
 Administrator verification uses the configured Twilio Verify credentials or
 `RESEND_API_KEY` and `EMAIL_FROM`. Admin invitations also require

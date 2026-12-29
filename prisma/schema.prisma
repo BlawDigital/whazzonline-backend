@@ -147,6 +147,10 @@ model User {
   assignedAdminRoles       AdminRoleAssignment[]    @relation("AdminRoleAssigner")
   createdAdminInvitations  AdminInvitation[]        @relation("AdminInvitationCreator")
   acceptedAdminInvitations AdminInvitation[]        @relation("AdminInvitationAccepter")
+  createdDeliveryPartners    AdminDeliveryPartner[]   @relation("AdminDeliveryPartnerCreator")
+  reviewedDeliveryPartners   AdminDeliveryPartner[]   @relation("AdminDeliveryPartnerReviewer")
+  flaggedAdminReviews        AdminTransactionReview[] @relation("AdminTransactionReviewFlagger")
+  resolvedAdminReviews       AdminTransactionReview[] @relation("AdminTransactionReviewResolver")
 
   @@index([email])
   @@index([phone])
@@ -470,28 +474,33 @@ model AdminAuditEvent {
 }
 
 model AdminDeliveryPartner {
-  id               String   @id @default(uuid())
+  id               String    @id @default(uuid())
   type             String
   name             String
   email            String?
   phone            String?
-  status           String   @default("PENDING")
+  status           String    @default("PENDING")
   reviewReason     String?
   createdByUserId  String
+  createdBy        User      @relation("AdminDeliveryPartnerCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   reviewedByUserId String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  reviewedBy       User?     @relation("AdminDeliveryPartnerReviewer", fields: [reviewedByUserId], references: [id], onDelete: Restrict)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@index([type, status, createdAt])
 }
 
 model AdminTransactionReview {
-  orderId          String    @id
+  orderId          String        @id
+  order            CommerceOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
   reason           String
   flaggedByUserId  String
-  flaggedAt        DateTime  @default(now())
+  flaggedBy        User          @relation("AdminTransactionReviewFlagger", fields: [flaggedByUserId], references: [id], onDelete: Restrict)
+  flaggedAt        DateTime      @default(now())
   resolvedAt       DateTime?
   resolvedByUserId String?
+  resolvedBy       User?         @relation("AdminTransactionReviewResolver", fields: [resolvedByUserId], references: [id], onDelete: Restrict)
 
   @@index([flaggedAt])
 }
@@ -923,7 +932,8 @@ model CommerceOrder {
   invoices              GoodsInvoice[]
   checkoutKey           String?             @unique
   guestInvoiceTokenHash String?
-  supportTickets        SupportTicket[]
+  supportTickets         SupportTicket[]
+  adminTransactionReview AdminTransactionReview?
 
   @@index([userId, createdAt])
   @@index([status])
