@@ -194,7 +194,10 @@ describe('MerchantAnalyticsService', () => {
                   some: {
                     vendorId: 'seller-1',
                     status: {
-                      notIn: expect.arrayContaining(['cancelled', 'returned']),
+                      notIn: expect.arrayContaining([
+                        'cancelled',
+                        'returned',
+                      ]) as unknown,
                       mode: 'insensitive',
                     },
                   },
@@ -203,13 +206,90 @@ describe('MerchantAnalyticsService', () => {
               {
                 fulfillments: { none: { vendorId: 'seller-1' } },
                 status: {
-                  notIn: expect.arrayContaining(['cancelled', 'returned']),
+                  notIn: expect.arrayContaining([
+                    'cancelled',
+                    'returned',
+                  ]) as unknown,
                   mode: 'insensitive',
                 },
               },
             ],
           },
-        ]),
+        ]) as unknown,
+      },
+    });
+  });
+
+  it('exposes seller fulfilment milestones and invoice fees without crossing merchant boundaries', async () => {
+    prisma.commerceOrder.findMany.mockResolvedValue([
+      order({
+        _count: { items: 2 },
+        deliveryFee: 9000,
+        invoices: [{ status: 'PAID', deliveryFee: 40 }],
+        deliveryAddress: 'Warehouse, Lagos, Nigeria',
+        issues: [
+          { itemId: 'item-1', status: 'reported', type: 'damaged' },
+          { itemId: 'other', type: 'unrelated', status: 'reported' },
+          { itemId: null, type: 'whole-order', status: 'reported' },
+        ],
+        returnRequests: [{ reason: 'Damaged in transit', status: 'requested' }],
+        fulfillments: [
+          {
+            status: 'ready_for_pickup',
+            history: [{ status: 'accepted', createdAt: date('2026-12-12') }],
+            deliveryRequest: {
+              status: 'assigned',
+              rider: { name: 'Maya', phone: 'private' },
+              createdAt: date('2026-12-12'),
+              etaMinutes: 30,
+            },
+          },
+        ],
+      }),
+      order({ id: 'mixed', _count: { items: 2 }, deliveryFee: 2000 }),
+      order({
+        id: 'pickup',
+        _count: { items: 1 },
+        deliveryFee: 0,
+        deliveryAddress: 'Store pickup',
+      }),
+      order({
+        id: 'prior',
+        createdAt: date('2026-12-05'),
+        paymentStatus: 'pending',
+        fulfillments: [{ status: 'cancelled' }],
+      }),
+    ]);
+    const result = await service.snapshot('seller-1', query);
+    expect(result.orders[0]).toMatchObject({
+      amount: 200,
+      deliveryMethod: 'delivery',
+      deliveryArea: 'Lagos, Nigeria',
+      deliveryFee: 40,
+      rawStatus: 'ready',
+      status: 'processing',
+      history: [
+        { status: 'processing', createdAt: '2026-12-12T12:00:00.000Z' },
+      ],
+      dueAt: '2026-12-12T12:30:00.000Z',
+      rider: 'Maya',
+      trackingStatus: 'assigned',
+      issues: [{ type: 'damaged', status: 'reported' }],
+      returns: [{ reason: 'Damaged in transit', status: 'requested' }],
+    });
+    expect(result.orders[1].deliveryFee).toBeNull();
+    expect(result.orders[2]).toMatchObject({
+      deliveryMethod: 'pickup',
+      deliveryFee: 0,
+    });
+    expect(result.summary.previousOrders).toBe(1);
+    expect(result.previousOrderSignals[0].rawStatus).toBe('rejected');
+    expect(result.previousOrderSignals[0]).not.toHaveProperty('customerId');
+    expect(prisma.commerceOrder.findMany.mock.calls[0][0]).toMatchObject({
+      include: {
+        returnRequests: {
+          where: { items: { some: { orderItem: { vendorId: 'seller-1' } } } },
+        },
       },
     });
   });
@@ -323,6 +403,8 @@ describe('MerchantAnalyticsService', () => {
       {
         id: 'offer-1',
         name: 'Mug discount',
+        description: 'Summer promotion',
+        stockLimit: 10,
         type: 'PRICE_DISCOUNT',
         status: 'ACTIVE',
         startsAt: date('2026-12-01'),
@@ -331,6 +413,7 @@ describe('MerchantAnalyticsService', () => {
       },
     ]);
     prisma.commerceOrder.findMany.mockResolvedValue([
+      order({ id: 'prior', createdAt: date('2026-12-04') }),
       order({
         items: [
           {
@@ -385,6 +468,9 @@ describe('MerchantAnalyticsService', () => {
     expect(result.offers[0]).toMatchObject({
       id: 'offer-1',
       name: 'Mug discount',
+      description: 'Summer promotion',
+      stockLimit: 10,
+      previousRevenue: 200,
       status: 'ACTIVE',
       productIds: ['product-1'],
       productNames: ['Mug'],
@@ -480,14 +566,10 @@ describe('MerchantAnalyticsService', () => {
         ],
       },
     ]);
-    expect(prisma.merchantContent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { merchantId: 'profile-1', kind: 'SCROLL' },
-        include: expect.objectContaining({
-          _count: { select: { likes: true, comments: true } },
-        }),
-      }),
-    );
+    expect(prisma.merchantContent.findMany.mock.calls[0][0]).toMatchObject({
+      where: { merchantId: 'profile-1', kind: 'SCROLL' },
+      include: { _count: { select: { likes: true, comments: true } } },
+    });
   });
 
   it('deduplicates guest customers using private identifiers without exposing their contact details', async () => {

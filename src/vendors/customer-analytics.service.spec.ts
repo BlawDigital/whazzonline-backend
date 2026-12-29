@@ -472,7 +472,7 @@ describe('CustomerAnalyticsService', () => {
       caseSummary: { resolved: 0, total: 0 },
       responseMinutes: null,
       previousResponseMinutes: null,
-      responseTrend: result.growth.map(({date})=>({date,minutes:null})),
+      responseTrend: result.growth.map(({ date }) => ({ date, minutes: null })),
     });
     expect(result.customers).toEqual([]);
     expect(result.locations).toEqual([]);
@@ -555,7 +555,15 @@ describe('CustomerAnalyticsService', () => {
     const result = await service.snapshot('seller-1', 'profile-1', range);
     expect(result.feedback.responseMinutes).toBe(80);
     expect(result.feedback.previousResponseMinutes).toBe(45);
-    expect(result.feedback.responseTrend?.map(day=>day.minutes)).toEqual([null,null,null,80,80,80,80]);
+    expect(result.feedback.responseTrend?.map((day) => day.minutes)).toEqual([
+      null,
+      null,
+      null,
+      80,
+      80,
+      80,
+      80,
+    ]);
     expect(result.feedback.reviews[0]).toMatchObject({
       orderDisplayId: 'ORDER-1',
       storeReply: { comment: 'Thank you!' },
