@@ -10,6 +10,7 @@ import { OTP_PROVIDER } from './otp/otp.provider';
 import { TwilioSmsOtpProvider } from './otp/twilio-sms-otp.provider';
 import { EMAIL_OTP_PROVIDER } from './otp/email-otp.provider';
 import { TwilioEmailOtpProvider } from './otp/twilio-email-otp.provider';
+import { AdminSessionGuard } from './guards/admin-session.guard';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { TwilioEmailOtpProvider } from './otp/twilio-email-otp.provider';
   providers: [
     AuthService,
     OtpService,
+    AdminSessionGuard,
 
     {
       provide: EMAIL_OTP_PROVIDER,

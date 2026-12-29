@@ -267,6 +267,7 @@ export class SellerOrdersService {
     id: string,
     status: string,
     reason?: string,
+    actorUserId = userId,
   ) {
     if (status === 'rejected' && (!reason?.trim() || reason.trim().length < 3))
       throw new BadRequestException('Give a rejection reason.');
@@ -373,7 +374,7 @@ export class SellerOrdersService {
       await tx.sellerFulfillmentEvent.create({
         data: {
           fulfillmentId: current.id,
-          actorUserId: userId,
+          actorUserId,
           status,
           reason: status === 'rejected' ? reason!.trim() : null,
         },
@@ -388,8 +389,12 @@ export class SellerOrdersService {
       }
       await syncOrder(tx, id);
       if (status === 'processing' && order.userId) {
-        const vendor = await tx.vendorProfile.findUnique({ where: { userId }, select: { id: true } });
-        if (vendor) await addOrderToThread(tx, order.userId, vendor.id, userId, id);
+        const vendor = await tx.vendorProfile.findUnique({
+          where: { userId },
+          select: { id: true },
+        });
+        if (vendor)
+          await addOrderToThread(tx, order.userId, vendor.id, userId, id);
       }
     });
     if (status === 'delivered')

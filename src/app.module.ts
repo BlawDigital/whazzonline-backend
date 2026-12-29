@@ -15,6 +15,7 @@ import { MessagingModule } from './messaging/messaging.module';
 import { IneterestsModule } from './interests/interests.module';
 import { SupportModule } from './support/support.module';
 import { HealthController } from './health.controller';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   controllers: [HealthController],
@@ -36,6 +37,7 @@ import { HealthController } from './health.controller';
     IneterestsModule,
     SupportModule,
     SellerNotificationsModule,
+    AdminModule,
   ],
 })
 export class AppModule {}

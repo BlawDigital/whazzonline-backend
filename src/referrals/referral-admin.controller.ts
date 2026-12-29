@@ -10,6 +10,7 @@ import {
   Query,
   Req,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
@@ -25,6 +26,10 @@ import {
 import { PrismaService } from 'prisma/prisma.service';
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminSessionGuard } from '../auth/guards/admin-session.guard';
+import { AdminPermissionGuard } from '../auth/guards/admin-permission.guard';
+import { RequireAdminPermission } from '../auth/guards/admin-permission.decorator';
+import { AdminPiiRedactionInterceptor } from '../auth/guards/admin-pii-redaction.interceptor';
 import { ReferralRewardsService } from './referral-rewards.service';
 import { MerchantBillingService } from './merchant-billing.service';
 
@@ -62,7 +67,9 @@ export class ReviewReferralDto {
 
 /** Back-office endpoints for the referral reward engine. */
 @Controller('referrals/admin')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, AdminSessionGuard, AdminPermissionGuard)
+@RequireAdminPermission('referrals:read')
+@UseInterceptors(AdminPiiRedactionInterceptor)
 export class ReferralAdminController {
   constructor(
     private readonly rewards: ReferralRewardsService,
@@ -86,6 +93,7 @@ export class ReferralAdminController {
   }
 
   @Patch('rules')
+  @RequireAdminPermission('referrals:write')
   async updateRules(
     @Req() request: AuthenticatedRequest,
     @Body() dto: UpdateReferralRulesDto,
@@ -113,6 +121,7 @@ export class ReferralAdminController {
   }
 
   @Patch(':referralId/review')
+  @RequireAdminPermission('referrals:write')
   async review(
     @Req() request: AuthenticatedRequest,
     @Param('referralId') referralId: string,
@@ -192,6 +201,7 @@ export class ReferralAdminController {
 
   /** Called when a refund or chargeback is confirmed for an order. */
   @Post('orders/:orderId/reverse')
+  @RequireAdminPermission('referrals:write')
   async reverse(
     @Req() request: AuthenticatedRequest,
     @Param('orderId') orderId: string,
