@@ -22,6 +22,8 @@ import {
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from './guards/authenticated-request';
 import { UpdateProfileDto } from './dto/update-profile';
+import { AdminSessionGuard } from './guards/admin-session.guard';
+import { AcceptAdminInvitationDto } from './dto/accept-admin-invitation.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -30,7 +32,10 @@ export class AuthController {
   @Get('me')
   @UseGuards(JwtAuthGuard)
   getCurrentUser(@Req() request: AuthenticatedRequest) {
-    return this.authService.getCurrentUser(request.user.sub);
+    return this.authService.getCurrentUser(
+      request.user.sub,
+      request.user.adminSessionId,
+    );
   }
 
   // ============================================================
@@ -73,6 +78,31 @@ export class AuthController {
   @Post('login')
   async login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  @Post('admin-login/verify')
+  async verifyAdminLogin(
+    @Body() dto: EmailOtpVerifyDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.authService.verifyAdminLogin(dto.email, dto.code, {
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+    });
+  }
+
+  @Post('admin-invitation/accept')
+  async acceptAdminInvitation(@Body() dto: AcceptAdminInvitationDto) {
+    return this.authService.acceptAdminInvitation(dto);
+  }
+
+  @Post('admin-session/logout')
+  @UseGuards(JwtAuthGuard, AdminSessionGuard)
+  async logoutAdmin(@Req() request: AuthenticatedRequest) {
+    return this.authService.logoutAdmin(
+      request.user.sub,
+      request.user.adminSessionId,
+    );
   }
 
   @Post('users/:userId/email/request-change')

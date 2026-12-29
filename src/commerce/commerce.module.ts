@@ -8,6 +8,10 @@ import { SellerOrdersController } from './seller-orders.controller';
 import { SellerOrdersService } from './seller-orders.service';
 import { DeliveryProvider, MockDeliveryProvider } from './delivery.provider';
 import { GuestCheckoutController } from './guest-checkout.controller';
+import { AdminOrdersController } from './admin-orders.controller';
+import { AdminSessionGuard } from '../auth/guards/admin-session.guard';
+import { AdminPermissionGuard } from '../auth/guards/admin-permission.guard';
+import { AdminPiiRedactionInterceptor } from '../auth/guards/admin-pii-redaction.interceptor';
 
 @Module({
   imports: [GoodsInvoicesModule, ReferralsModule],
@@ -16,8 +20,12 @@ import { GuestCheckoutController } from './guest-checkout.controller';
     CommerceController,
     SellerOrdersController,
     GuestCheckoutController,
+    AdminOrdersController,
   ],
   providers: [
+    AdminSessionGuard,
+    AdminPermissionGuard,
+    AdminPiiRedactionInterceptor,
     CommerceService,
     SellerOrdersService,
     { provide: DeliveryProvider, useClass: MockDeliveryProvider },

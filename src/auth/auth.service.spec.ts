@@ -1,5 +1,7 @@
 
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
+import { createHash } from 'crypto';
 
 jest.mock('prisma/prisma.service', () => ({
   PrismaService: class PrismaService { },
@@ -9,6 +11,14 @@ import { AuthService } from './auth.service';
 
 describe('AuthService contact credentials', () => {
   const transaction = {
+    adminInvitation: {
+      findFirst: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    adminRoleAssignment: {
+      create: jest.fn(),
+    },
     emailOtp: {
       findFirst: jest.fn(),
       updateMany: jest.fn(),
@@ -19,6 +29,7 @@ describe('AuthService contact credentials', () => {
     },
     user: {
       create: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
     },
   };
@@ -29,6 +40,7 @@ describe('AuthService contact credentials', () => {
         callback(transaction),
     ),
     emailOtp: { update: jest.fn() },
+    adminLoginSession: { create: jest.fn() },
     phoneOtp: { updateMany: jest.fn() },
     user: {
       create: jest.fn(),
@@ -59,6 +71,9 @@ describe('AuthService contact credentials', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jwtService.signAsync.mockResolvedValue('signed-access-token');
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('registration verification', () => {
@@ -444,5 +459,158 @@ describe('AuthService contact credentials', () => {
         where: { email: 'member@example.com' },
       }),
     );
+  });
+
+  it('requires an email verification code after an administrator password', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      email: 'admin@example.com',
+      id: 'admin-1',
+      isActive: true,
+      role: 'ADMIN',
+      passwordHash: await bcrypt.hash('Admin#123', 4),
+      vendorProfile: null,
+    });
+
+    await expect(
+      service.login({ email: 'ADMIN@example.com', password: 'Admin#123' }),
+    ).resolves.toMatchObject({
+      requiresTwoFactor: true,
+      email: 'a***@example.com',
+    });
+
+    expect(otpService.sendEmailOtp).toHaveBeenCalledWith(
+      'admin@example.com',
+      'ADMIN_LOGIN',
+      'admin-1',
+    );
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('creates a server-checked login session only after admin email verification', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      email: 'admin@example.com',
+      id: 'admin-1',
+      isActive: true,
+      role: 'ADMIN',
+      passwordHash: 'not-used',
+      vendorProfile: null,
+    });
+    prisma.adminLoginSession.create.mockResolvedValue({
+      id: 'session-1',
+    });
+
+    await expect(
+      service.verifyAdminLogin('ADMIN@example.com', '123456', {
+        ipAddress: '127.0.0.1',
+        userAgent: 'test-agent',
+      }),
+    ).resolves.toMatchObject({
+      accessToken: 'signed-access-token',
+      user: { id: 'admin-1' },
+    });
+
+    expect(otpService.verifyEmailOtp).toHaveBeenCalledWith(
+      'admin@example.com',
+      '123456',
+      'ADMIN_LOGIN',
+      'admin-1',
+    );
+    expect(otpService.consumeVerifiedEmailOtp).toHaveBeenCalledWith(
+      'admin@example.com',
+      '123456',
+      'ADMIN_LOGIN',
+      'admin-1',
+    );
+    expect(prisma.adminLoginSession.create).toHaveBeenCalledWith({
+      data: {
+        userId: 'admin-1',
+        ipAddress: '127.0.0.1',
+        userAgent: 'test-agent',
+      },
+    });
+    expect(jwtService.signAsync).toHaveBeenCalledWith({
+      sub: 'admin-1',
+      phone: undefined,
+      email: 'admin@example.com',
+      adminSessionId: 'session-1',
+    });
+  });
+
+  it('accepts a valid admin invitation once and assigns the invited role', async () => {
+    const token = 'one-time-invite-token';
+    transaction.adminInvitation.findFirst.mockResolvedValue({
+      id: 'invitation-1',
+      role: 'FINANCE',
+      createdByUserId: 'inviter-1',
+    });
+    transaction.adminInvitation.updateMany.mockResolvedValue({ count: 1 });
+    transaction.adminInvitation.update.mockResolvedValue({});
+    transaction.user.findUnique.mockResolvedValue(null);
+    transaction.user.create.mockResolvedValue({ id: 'admin-new' });
+    transaction.adminRoleAssignment.create.mockResolvedValue({});
+
+    await expect(
+      service.acceptAdminInvitation({
+        email: ' New.Admin@example.com ',
+        token,
+        password: 'StrongPassword#123',
+      }),
+    ).resolves.toMatchObject({
+      message: expect.stringContaining('Administrator account created.'),
+    });
+
+    expect(transaction.adminInvitation.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          email: 'new.admin@example.com',
+          tokenHash: createHash('sha256').update(token).digest('hex'),
+          acceptedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: expect.any(Date) },
+        }),
+      }),
+    );
+    expect(transaction.adminInvitation.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'invitation-1' }),
+        data: { acceptedAt: expect.any(Date) },
+      }),
+    );
+    expect(transaction.adminRoleAssignment.create).toHaveBeenCalledWith({
+      data: {
+        userId: 'admin-new',
+        role: 'FINANCE',
+        assignedByUserId: 'inviter-1',
+      },
+    });
+    expect(transaction.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          email: 'new.admin@example.com',
+          passwordHash: expect.any(String),
+          role: 'ADMIN',
+          isActive: true,
+        }),
+      }),
+    );
+    expect(transaction.adminInvitation.update).toHaveBeenCalledWith({
+      where: { id: 'invitation-1' },
+      data: { acceptedByUserId: 'admin-new' },
+    });
+  });
+
+  it('rejects unavailable invitations without creating an account', async () => {
+    transaction.adminInvitation.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.acceptAdminInvitation({
+        email: 'admin@example.com',
+        token: 'expired-or-reused-token',
+        password: 'StrongPassword#123',
+      }),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    expect(transaction.user.create).not.toHaveBeenCalled();
+    expect(transaction.adminInvitation.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -204,6 +204,8 @@ export class OtpService {
     const existingOtp = await this.prisma.emailOtp.findFirst({
       where: {
         email: normalizedEmail,
+        purpose,
+        ...(userId ? { userId } : {}),
         verified: false,
         consumedAt: null,
         expiresAt: { gt: new Date() },

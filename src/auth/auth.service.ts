@@ -16,6 +16,9 @@ import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
 import { normalizePhone, phoneLookupCandidates } from './phone/normalize-phone';
 import { UpdateProfileDto } from './dto/update-profile';
+import { ADMIN_IDLE_TIMEOUT_MS } from './guards/admin-session.guard';
+import { createHash } from 'crypto';
+import { AcceptAdminInvitationDto } from './dto/accept-admin-invitation.dto';
 @Injectable()
 export class AuthService {
   constructor(
@@ -28,11 +31,12 @@ export class AuthService {
     id: string;
     phone: string | null;
     email: string | null;
-  }) {
+  }, adminSessionId?: string) {
     return this.jwtService.signAsync({
       sub: user.id,
       phone: user.phone,
       email: user.email,
+      ...(adminSessionId ? { adminSessionId } : {}),
     });
   }
 
@@ -646,6 +650,21 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email/phone or password.');
     }
 
+    if (user.role === 'ADMIN') {
+      if (!user.isActive) {
+        throw new UnauthorizedException('Invalid email/phone or password.');
+      }
+      if (!user.email) {
+        throw new UnauthorizedException('Administrator email is required for 2FA.');
+      }
+      await this.otpService.sendEmailOtp(user.email, 'ADMIN_LOGIN', user.id);
+      return {
+        message: 'A verification code has been sent to your administrator email.',
+        requiresTwoFactor: true as const,
+        email: this.maskEmail(user.email),
+      };
+    }
+
     const accessToken = await this.generateToken(user);
 
     return {
@@ -655,7 +674,140 @@ export class AuthService {
     };
   }
 
-  async getCurrentUser(userId: string) {
+  async verifyAdminLogin(
+    email: string,
+    code: string,
+    loginMetadata: { ipAddress?: string; userAgent?: string } = {},
+  ) {
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      include: {
+        vendorProfile: { select: { setupCompleted: true, storeName: true } },
+      },
+    });
+    if (!user || user.role !== 'ADMIN' || !user.isActive) {
+      throw new UnauthorizedException('Invalid verification code.');
+    }
+
+    await this.otpService.verifyEmailOtp(
+      normalizedEmail,
+      code,
+      'ADMIN_LOGIN',
+      user.id,
+    );
+    await this.otpService.consumeVerifiedEmailOtp(
+      normalizedEmail,
+      code,
+      'ADMIN_LOGIN',
+      user.id,
+    );
+
+    const session = await this.prisma.adminLoginSession.create({
+      data: {
+        userId: user.id,
+        ipAddress: loginMetadata.ipAddress ?? null,
+        userAgent: loginMetadata.userAgent ?? null,
+      },
+    });
+    const accessToken = await this.generateToken(user, session.id);
+    return {
+      message: 'Login successful.',
+      accessToken,
+      user: this.toPublicUser(user),
+    };
+  }
+
+  async acceptAdminInvitation(dto: AcceptAdminInvitationDto) {
+    const email = dto.email.trim().toLowerCase();
+    const tokenHash = createHash('sha256').update(dto.token).digest('hex');
+    const now = new Date();
+
+    return this.prisma.$transaction(async (transaction) => {
+      const invitation = await transaction.adminInvitation.findFirst({
+        where: {
+          email,
+          tokenHash,
+          acceptedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+      });
+      if (!invitation) {
+        throw new UnauthorizedException(
+          'This administrator invitation is invalid or expired.',
+        );
+      }
+
+      const existing = await transaction.user.findUnique({ where: { email } });
+      if (existing) {
+        throw new ConflictException(
+          'An account already uses this email. Ask a Super Admin to assign its role instead.',
+        );
+      }
+
+      const claimed = await transaction.adminInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          acceptedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { acceptedAt: now },
+      });
+      if (claimed.count !== 1) {
+        throw new UnauthorizedException(
+          'This administrator invitation is no longer available.',
+        );
+      }
+
+      const passwordHash = await bcrypt.hash(dto.password, 12);
+      const user = await transaction.user.create({
+        data: {
+          email,
+          passwordHash,
+          role: 'ADMIN',
+          isActive: true,
+          isVerified: true,
+          emailVerified: true,
+        },
+        select: { id: true },
+      });
+      await transaction.adminRoleAssignment.create({
+        data: {
+          userId: user.id,
+          role: invitation.role,
+          assignedByUserId: invitation.createdByUserId,
+        },
+      });
+      await transaction.adminInvitation.update({
+        where: { id: invitation.id },
+        data: { acceptedByUserId: user.id },
+      });
+      return {
+        message:
+          'Administrator account created. Sign in with your email and password.',
+      };
+    });
+  }
+
+  async logoutAdmin(userId: string, sessionId?: string) {
+    if (!sessionId) return { loggedOut: true };
+    await this.prisma.adminLoginSession.updateMany({
+      where: { id: sessionId, userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return { loggedOut: true };
+  }
+
+  private maskEmail(email: string) {
+    const [localPart, domain] = email.split('@');
+    return localPart && domain
+      ? `${localPart[0]}***@${domain}`
+      : 'your administrator email';
+  }
+
+  async getCurrentUser(userId: string, adminSessionId?: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -665,6 +817,25 @@ export class AuthService {
 
     if (!user) {
       throw new NotFoundException('User not found.');
+    }
+
+    if (user.role === 'ADMIN') {
+      if (!adminSessionId) {
+        throw new UnauthorizedException('Admin session required. Sign in again.');
+      }
+      const now = new Date();
+      const updated = await this.prisma.adminLoginSession.updateMany({
+        where: {
+          id: adminSessionId,
+          userId,
+          revokedAt: null,
+          lastActivityAt: { gt: new Date(now.getTime() - ADMIN_IDLE_TIMEOUT_MS) },
+        },
+        data: { lastActivityAt: now },
+      });
+      if (updated.count !== 1) {
+        throw new UnauthorizedException('Admin session expired. Sign in again.');
+      }
     }
 
     return this.toPublicUser(user);

@@ -14,6 +14,7 @@ import { MerchantService } from './merchants/merchant.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
+import { AdminSessionGuard } from './auth/guards/admin-session.guard';
 
 describe('browser API HTTP contract (no database)', () => {
   let app: NestExpressApplication;
@@ -54,7 +55,10 @@ describe('browser API HTTP contract (no database)', () => {
         },
         { provide: AuthService, useValue: auth },
       ],
-    }).compile();
+    })
+      .overrideGuard(AdminSessionGuard)
+      .useValue({ canActivate: jest.fn() })
+      .compile();
     expired = module
       .get(JwtService)
       .sign({ sub: 'test-user' }, { expiresIn: -1 });
@@ -113,6 +117,22 @@ describe('browser API HTTP contract (no database)', () => {
       .set('Origin', 'https://whazzonline.com.evil.example')
       .set('Access-Control-Request-Method', 'POST');
     expect(response.headers['access-control-allow-origin']).toBeUndefined();
+  });
+  it('allows the Vite fallback port for local development only', async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      await request(app.getHttpServer())
+        .options('/admin/auth/login')
+        .set('Origin', 'http://127.0.0.1:5174')
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'content-type')
+        .expect(204)
+        .expect('Access-Control-Allow-Origin', 'http://127.0.0.1:5174');
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
   });
   it.each([
     '/buyer/marketplace',

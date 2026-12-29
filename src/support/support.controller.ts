@@ -15,6 +15,10 @@ import { FilesInterceptor } from '@nestjs/platform-express';
 
 import type { AuthenticatedRequest } from '../auth/guards/authenticated-request';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminSessionGuard } from '../auth/guards/admin-session.guard';
+import { AdminPermissionGuard } from '../auth/guards/admin-permission.guard';
+import { RequireAdminPermission } from '../auth/guards/admin-permission.decorator';
+import { AdminPiiRedactionInterceptor } from '../auth/guards/admin-pii-redaction.interceptor';
 import {
   CreateSupportTicketDto,
   AppFeedbackDto,
@@ -190,7 +194,9 @@ export class UserSupportController extends SupportControllerBase {
 }
 
 @Controller('admin/support')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, AdminSessionGuard, AdminPermissionGuard)
+@RequireAdminPermission('support:read')
+@UseInterceptors(AdminPiiRedactionInterceptor)
 export class AdminSupportController extends SupportControllerBase {
   protected readonly audience = 'admin' as const;
   constructor(support: SupportService) {
@@ -214,6 +220,7 @@ export class AdminSupportController extends SupportControllerBase {
   }
 
   @Post('tickets/:ticketId/messages')
+  @RequireAdminPermission('support:write')
   @UseInterceptors(FilesInterceptor('attachments', 3, supportUploadOptions))
   message(
     @Req() request: AuthenticatedRequest,
@@ -225,6 +232,7 @@ export class AdminSupportController extends SupportControllerBase {
   }
 
   @Patch('tickets/:ticketId/status')
+  @RequireAdminPermission('support:write')
   status(
     @Req() request: AuthenticatedRequest,
     @Param('ticketId') ticketId: string,
@@ -234,6 +242,7 @@ export class AdminSupportController extends SupportControllerBase {
   }
 
   @Get('tickets/:ticketId/messages/:messageId/attachments/:attachmentId')
+  @RequireAdminPermission('support:attachment')
   file(
     @Req() request: AuthenticatedRequest,
     @Param('ticketId') ticketId: string,

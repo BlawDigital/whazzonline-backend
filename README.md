@@ -31,6 +31,19 @@
 $ npm install
 ```
 
+The administrator console is part of this API and uses the same database and
+deployment as the customer application. Its API is served by `AdminModule`;
+administrator authentication endpoints are under `/admin/auth`.
+
+Apply the SQL files in `database/migrations` in numeric order before deploying.
+They create the administrator authentication, role, audit, reporting, and
+operations tables; they are reviewed manually and are not applied automatically.
+Run `npx prisma generate` after applying schema changes.
+
+Administrator verification uses the configured Twilio Verify credentials or
+`RESEND_API_KEY` and `EMAIL_FROM`. Admin invitations also require
+`ADMIN_FRONTEND_ORIGIN`. Keep OTP enabled outside local development.
+
 ## Compile and run the project
 
 ```bash

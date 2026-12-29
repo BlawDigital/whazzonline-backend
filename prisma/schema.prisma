@@ -33,6 +33,32 @@ enum EmailOtpPurpose {
   REGISTRATION
   EMAIL_CHANGE
   PASSWORD_RESET
+  ADMIN_LOGIN
+}
+
+enum AdminAccessRole {
+  SUPER_ADMIN
+  OPERATIONS
+  MODERATION
+  FINANCE
+  SUPPORT_ADMIN
+  READ_ONLY_VIEWER
+}
+
+enum AdminAuthChallengePurpose {
+  ADMIN_LOGIN
+  PASSWORD_RESET
+}
+
+enum AdminAuthVerificationProvider {
+  RESEND
+  TWILIO_VERIFY
+  DEV_BYPASS
+}
+
+enum AdminReportScheduleType {
+  DAILY
+  WEEKLY
 }
 
 enum PhoneOtpPurpose {
@@ -42,12 +68,12 @@ enum PhoneOtpPurpose {
 }
 
 model User {
-  scrollLikes ScrollLike[]
-  scrollComments ScrollComment[]
+  scrollLikes        ScrollLike[]
+  scrollComments     ScrollComment[]
   scrollCommentLikes ScrollCommentLike[]
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                 String              @id @default(uuid())
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   firstName           String?
   lastName            String?
@@ -107,8 +133,20 @@ model User {
   supportMessages       SupportMessage[]            @relation("SupportMessageSender")
 
   //User shopping intrests
-  interests               Interest[]
-  sellerFulfillmentEvents SellerFulfillmentEvent[]
+  interests                Interest[]
+  sellerFulfillmentEvents  SellerFulfillmentEvent[]
+  adminStatus              AdminUserStatus?
+  changedAdminStatuses     AdminUserStatus[]        @relation("AdminUserStatusActor")
+  receivedAdminNotes       AdminNote[]              @relation("AdminNoteTarget")
+  writtenAdminNotes        AdminNote[]              @relation("AdminNoteAuthor")
+  adminAuditEvents         AdminAuditEvent[]        @relation("AdminAuditActor")
+  savedViews               AdminSavedView[]
+  adminLoginSessions       AdminLoginSession[]
+  authChallenges           AdminAuthChallenge[]
+  adminRoleAssignment      AdminRoleAssignment?     @relation("AdminRoleTarget")
+  assignedAdminRoles       AdminRoleAssignment[]    @relation("AdminRoleAssigner")
+  createdAdminInvitations  AdminInvitation[]        @relation("AdminInvitationCreator")
+  acceptedAdminInvitations AdminInvitation[]        @relation("AdminInvitationAccepter")
 
   @@index([email])
   @@index([phone])
@@ -226,7 +264,7 @@ model Referral {
   flagReason        String?
   reviewedAt        DateTime?
   reviewedByUserId  String?
-  reviewedBy        User?                    @relation("ReferralReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  reviewedBy        User?                  @relation("ReferralReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
   payout            ReferralPayout?
   auditLogs         ReferralAuditLog[]
   notifications     ReferralNotification[]
@@ -374,6 +412,180 @@ model EmailOtp {
   @@index([userId, purpose])
 }
 
+model AdminLoginSession {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  createdAt      DateTime  @default(now())
+  lastActivityAt DateTime  @default(now())
+  ipAddress      String?
+  userAgent      String?
+  revokedAt      DateTime?
+
+  @@index([userId, createdAt])
+  @@index([lastActivityAt, revokedAt])
+}
+
+model AdminUserStatus {
+  targetUserId    String   @id
+  user            User     @relation(fields: [targetUserId], references: [id], onDelete: Restrict)
+  status          String
+  reason          String
+  changedByUserId String
+  changedBy       User     @relation("AdminUserStatusActor", fields: [changedByUserId], references: [id], onDelete: Restrict)
+  updatedAt       DateTime @updatedAt
+}
+
+model AdminNote {
+  id           String    @id @default(uuid())
+  targetUserId String
+  targetUser   User      @relation("AdminNoteTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  authorUserId String
+  author       User      @relation("AdminNoteAuthor", fields: [authorUserId], references: [id], onDelete: Restrict)
+  tag          String
+  content      String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([targetUserId, createdAt])
+  @@index([authorUserId, createdAt])
+}
+
+model AdminAuditEvent {
+  id          String   @id @default(uuid())
+  actorUserId String
+  actor       User     @relation("AdminAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  action      String
+  entityType  String
+  entityId    String
+  reason      String?
+  beforeData  Json?
+  afterData   Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model AdminDeliveryPartner {
+  id               String   @id @default(uuid())
+  type             String
+  name             String
+  email            String?
+  phone            String?
+  status           String   @default("PENDING")
+  reviewReason     String?
+  createdByUserId  String
+  reviewedByUserId String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([type, status, createdAt])
+}
+
+model AdminTransactionReview {
+  orderId          String    @id
+  reason           String
+  flaggedByUserId  String
+  flaggedAt        DateTime  @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+
+  @@index([flaggedAt])
+}
+
+model AdminSavedView {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  name      String
+  entity    String
+  filters   Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, name])
+  @@index([userId, entity, createdAt])
+}
+
+model AdminAuthChallenge {
+  id                   String                        @id @default(uuid())
+  userId               String
+  user                 User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email                String
+  purpose              AdminAuthChallengePurpose
+  verificationProvider AdminAuthVerificationProvider @default(RESEND)
+  codeHash             String?
+  expiresAt            DateTime
+  attempts             Int                           @default(0)
+  verifiedAt           DateTime?
+  consumedAt           DateTime?
+  createdAt            DateTime                      @default(now())
+  lastSentAt           DateTime                      @default(now())
+
+  @@index([userId, purpose, createdAt])
+  @@index([expiresAt, consumedAt])
+}
+
+model AdminRoleAssignment {
+  userId           String          @id
+  user             User            @relation("AdminRoleTarget", fields: [userId], references: [id], onDelete: Restrict)
+  role             AdminAccessRole
+  assignedByUserId String
+  assignedBy       User            @relation("AdminRoleAssigner", fields: [assignedByUserId], references: [id], onDelete: Restrict)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([role, createdAt])
+}
+
+model AdminInvitation {
+  id               String          @id @default(uuid())
+  email            String
+  role             AdminAccessRole
+  tokenHash        String          @unique
+  createdByUserId  String
+  createdBy        User            @relation("AdminInvitationCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt        DateTime        @default(now())
+  expiresAt        DateTime
+  acceptedAt       DateTime?
+  acceptedByUserId String?
+  acceptedBy       User?           @relation("AdminInvitationAccepter", fields: [acceptedByUserId], references: [id], onDelete: SetNull)
+  revokedAt        DateTime?
+
+  @@index([email, createdAt])
+  @@index([expiresAt, acceptedAt, revokedAt])
+}
+
+model AdminReportSettings {
+  id              Int      @id @default(1)
+  recipients      String[] @default([])
+  updatedByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model AdminReportDelivery {
+  id            String                  @id @default(uuid())
+  scheduleType  AdminReportScheduleType
+  periodKey     String
+  recipients    String[]                @default([])
+  status        String                  @default("PENDING")
+  attempts      Int                     @default(0)
+  lastAttemptAt DateTime?
+  sentAt        DateTime?
+  lastError     String?
+  providerId    String?
+  reportData    String?
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+
+  @@unique([scheduleType, periodKey])
+  @@index([status, lastAttemptAt])
+}
+
 enum VendorReviewStatus {
   DRAFT
   PENDING
@@ -467,12 +679,12 @@ enum ProductCondition {
 }
 
 model Product {
-  scrolls MerchantContent[]
-  id        String          @id @default(uuid())
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
+  scrolls   MerchantContent[]
+  id        String            @id @default(uuid())
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
   aisleId   String?
-  aisle     VendorCategory? @relation(fields: [aisleId], references: [id], onDelete: SetNull)
+  aisle     VendorCategory?   @relation(fields: [aisleId], references: [id], onDelete: SetNull)
 
   vendorProfileId String
   vendorProfile   VendorProfile @relation(fields: [vendorProfileId], references: [id], onDelete: Cascade)
@@ -947,59 +1159,65 @@ model MerchantContact {
 
 model ScrollLike {
   contentId String
-  userId String
-  content MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  content   MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@id([contentId, userId])
   @@index([userId])
 }
+
 model ScrollComment {
-  id String @id @default(uuid())
-  createdAt DateTime @default(now())
+  id        String              @id @default(uuid())
+  createdAt DateTime            @default(now())
   contentId String
-  userId String
-  body String
-  parentId String?
-  parent ScrollComment? @relation("ScrollCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
-  replies ScrollComment[] @relation("ScrollCommentReplies")
-  likes ScrollCommentLike[]
-  content MerchantContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  body      String
+  parentId  String?
+  parent    ScrollComment?      @relation("ScrollCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   ScrollComment[]     @relation("ScrollCommentReplies")
+  likes     ScrollCommentLike[]
+  content   MerchantContent     @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([contentId, createdAt])
   @@index([userId])
   @@index([parentId, createdAt])
 }
+
 model ScrollCommentLike {
   commentId String
-  userId String
-  comment ScrollComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  comment   ScrollComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@id([commentId, userId])
   @@index([userId])
 }
+
 model MerchantContent {
-  products Product[]
-  likes ScrollLike[]
-  comments ScrollComment[]
-  shareCount Int @default(0)
-  coverUrl String?
-  scrollStatus String @default("LIVE")
-  reviewedAt DateTime?
-  @@index([kind, scrollStatus, createdAt])
+  products      Product[]
+  likes         ScrollLike[]
+  comments      ScrollComment[]
+  shareCount    Int             @default(0)
+  coverUrl      String?
+  scrollStatus  String          @default("LIVE")
+  reviewedAt    DateTime?
   musicUrl      String?
   musicPublicId String?
-  id            String        @id @default(uuid())
-  createdAt     DateTime      @default(now())
+  id            String          @id @default(uuid())
+  createdAt     DateTime        @default(now())
   merchantId    String
-  merchant      VendorProfile @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  merchant      VendorProfile   @relation(fields: [merchantId], references: [id], onDelete: Cascade)
   kind          String
-  topic         String        @default("UPDATE")
+  topic         String          @default("UPDATE")
   title         String
-  caption       String        @default("")
+  caption       String          @default("")
   mediaUrl      String
   mediaType     String
   mediaPublicId String
 
+  @@index([kind, scrollStatus, createdAt])
   @@index([merchantId, kind, createdAt])
   @@index([kind, createdAt])
 }
