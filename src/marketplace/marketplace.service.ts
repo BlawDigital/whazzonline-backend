@@ -180,6 +180,8 @@ export class MarketplaceService {
         return {
           category: categoryFor(product.category),
           storeCategory: product.category,
+          subCategories: product.subCategories ?? [],
+          aisleName: product.aisle?.name,
           categoryPath: [
             product.mainCategory,
             ...(product.subCategories || []),

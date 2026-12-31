@@ -489,6 +489,11 @@ export class VendorsService {
         'Complete your vendor setup before adding products.',
       );
     }
+    const subCategories = (dto.subCategories ?? []).map((value) => value.trim());
+    const productType = subCategories[1];
+    if (productType !== undefined && (productType.length < 3 || productType.length > 40)) {
+      throw new BadRequestException('Enter a product type between 3 and 40 characters.');
+    }
     const normalizedVariants = (dto.variants ?? []).map((variant) => {
       const color = normalizeOptionalVariant(variant.color);
       const size = normalizeOptionalVariant(variant.size);
@@ -527,7 +532,7 @@ export class VendorsService {
 
     return this.prisma.product.create({
       data: {
-        category: dto.category,
+        category: productType ?? dto.category,
         description: dto.description,
         imageUrls,
         ...(videoUrl ? { videoUrl } : {}),
@@ -538,7 +543,7 @@ export class VendorsService {
         quantity: dto.quantity,
         specifications: normalizeSpecifications(dto.specifications ?? {}),
         status: dto.status ?? 'ACTIVE',
-        subCategories: dto.subCategories ?? [],
+        subCategories,
         unitPrice: dto.unitPrice,
         variants: normalizedVariants,
         vendorProfileId: profile.id,
